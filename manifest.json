@@ -600,7 +600,18 @@
           },
           "attachments": {
             "type": "array",
-            "description": "Anexos: cada item e um objeto { filename, contentType, content | base64Data | path | cid }"
+            "description": "Anexos: cada item e um objeto { filename, contentType, content | base64Data | path | cid }",
+            "items": {
+              "type": "object",
+              "properties": {
+                "filename": { "type": "string" },
+                "contentType": { "type": "string" },
+                "content": { "type": "string" },
+                "base64Data": { "type": "string" },
+                "path": { "type": "string" },
+                "cid": { "type": "string" }
+              }
+            }
           }
         }
       }
@@ -650,7 +661,18 @@
           },
           "attachments": {
             "type": "array",
-            "description": "Anexos: cada item e um objeto { filename, contentType, content | base64Data | path | cid }"
+            "description": "Anexos: cada item e um objeto { filename, contentType, content | base64Data | path | cid }",
+            "items": {
+              "type": "object",
+              "properties": {
+                "filename": { "type": "string" },
+                "contentType": { "type": "string" },
+                "content": { "type": "string" },
+                "base64Data": { "type": "string" },
+                "path": { "type": "string" },
+                "cid": { "type": "string" }
+              }
+            }
           },
           "draftFolder": {
             "type": "string",
