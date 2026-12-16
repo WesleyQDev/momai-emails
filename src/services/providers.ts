@@ -157,8 +157,3 @@ export function detectProviderFromEmail(email: string): ProviderId {
   return 'custom'
 }
 
-const _mod = typeof module !== 'undefined' ? module : null
-if (_mod && _mod.exports) {
-  _mod.exports = { PROVIDERS, detectProviderFromEmail, getLocalizedProvider, getLocalizedProviders }
-}
-
