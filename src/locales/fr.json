@@ -271,5 +271,6 @@
   "settings.notificationsAudioEnabledHint": "Lire à voix haute l'expéditeur et l'objet à l'arrivée d'un nouvel e-mail",
   "list.emptySubtitleFolder": "Les messages de ce dossier apparaîtront ici.",
   "page.errors.folderMissing": "Ce dossier n'existe plus sur le serveur. Actualisez la liste des dossiers.",
-  "list.retrying": "Nouvelle tentative automatique…"
+  "list.retrying": "Nouvelle tentative automatique…",
+  "page.errors.actionFailed": "Impossible de terminer l'action sur certains messages."
 }

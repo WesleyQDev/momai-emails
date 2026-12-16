@@ -271,5 +271,6 @@
   "settings.notificationsAudioEnabledHint": "Absender und Betreff bei neuen E-Mails laut vorlesen",
   "list.emptySubtitleFolder": "Nachrichten in diesem Ordner erscheinen hier.",
   "page.errors.folderMissing": "Dieser Ordner existiert auf dem Server nicht mehr. Aktualisiere die Ordnerliste.",
-  "list.retrying": "Erneuter Versuch läuft automatisch…"
+  "list.retrying": "Erneuter Versuch läuft automatisch…",
+  "page.errors.actionFailed": "Die Aktion konnte für einige Nachrichten nicht abgeschlossen werden."
 }

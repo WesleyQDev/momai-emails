@@ -3,6 +3,7 @@
 
 import React, { useState } from 'react'
 import { GMAIL_PALETTE, GMAIL_PALETTE_FALLBACK } from '../services/gmail-palette'
+import { addToCappedSet, MAX_AVATAR_DOMAIN_ENTRIES } from '../services/lru'
 
 interface EmailAvatarProps {
   name?: string
@@ -119,11 +120,11 @@ export const EmailAvatar: React.FC<EmailAvatarProps> = ({
           loading="eager"
           decoding="async"
           onLoad={() => {
-            loadedDomains.add(companyDomain)
+            addToCappedSet(loadedDomains, companyDomain, MAX_AVATAR_DOMAIN_ENTRIES)
             setImageLoaded(true)
           }}
           onError={() => {
-            failedDomains.add(companyDomain)
+            addToCappedSet(failedDomains, companyDomain, MAX_AVATAR_DOMAIN_ENTRIES)
             setImageError(true)
           }}
         />

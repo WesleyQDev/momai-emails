@@ -271,5 +271,6 @@
   "settings.notificationsAudioEnabledHint": "Leer en voz alta el remitente y el asunto cuando llegue un correo nuevo",
   "list.emptySubtitleFolder": "Los mensajes de esta carpeta aparecerán aquí.",
   "page.errors.folderMissing": "Esta carpeta ya no existe en el servidor. Actualiza la lista de carpetas.",
-  "list.retrying": "Reintentando automáticamente…"
+  "list.retrying": "Reintentando automáticamente…",
+  "page.errors.actionFailed": "No se pudo completar la acción en algunos mensajes."
 }
