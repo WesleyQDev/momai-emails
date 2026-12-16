@@ -7,18 +7,19 @@ import {
   type KeyValueStore
 } from '../src/services/storage'
 import { emailStorageCache } from '../src/services/cache'
-import type { EmailMessage } from '../src/services/types'
+import type { EmailMessage, PublicEmailAccount } from '../src/services/types'
+import { getGlobalLocalStorage, setGlobalLocalStorage } from './helpers/fake-storage'
 
-const originalLocalStorage = (globalThis as { localStorage?: unknown }).localStorage
+const originalLocalStorage = getGlobalLocalStorage()
 
 afterEach(() => {
-  ;(globalThis as { localStorage?: unknown }).localStorage = originalLocalStorage
+  setGlobalLocalStorage(originalLocalStorage)
 })
 
 function legacyStorageMock(initial: Record<string, string> = {}): KeyValueStore & {
   length: number
   key: (index: number) => string | null
-} {
+} & Pick<Storage, 'clear'> {
   const data = new Map<string, string>(Object.entries(initial))
   return {
     get length() {
@@ -30,6 +31,9 @@ function legacyStorageMock(initial: Record<string, string> = {}): KeyValueStore 
     },
     removeItem: (key) => {
       data.delete(key)
+    },
+    clear: () => {
+      data.clear()
     },
     key: (index) => Array.from(data.keys())[index] ?? null
   }
@@ -70,12 +74,12 @@ describe('shared key-value storage', () => {
 
   it('defaultStore uses browser localStorage when it is available', () => {
     const mock = legacyStorageMock()
-    ;(globalThis as { localStorage?: unknown }).localStorage = mock
+    setGlobalLocalStorage(mock)
     expect(defaultStore()).toBe(mock)
   })
 
   it('defaultStore falls back to a shared memory store without localStorage', () => {
-    ;(globalThis as { localStorage?: unknown }).localStorage = undefined
+    setGlobalLocalStorage(undefined)
     const first = defaultStore()
     first.setItem('momai_test_fallback_key', 'value')
     expect(defaultStore()).toBe(first)
@@ -98,20 +102,27 @@ describe('shared key-value storage', () => {
   })
 
   it('lets the persistent cache use an injected store without touching localStorage', () => {
-    ;(globalThis as { localStorage?: unknown }).localStorage = undefined
+    setGlobalLocalStorage(undefined)
     const store = createMemoryStore()
     emailStorageCache.setEmailBody('acc_1', '1', makeEmail({ text: 'body' }), store)
     expect(emailStorageCache.getEmailBody('acc_1', '1', store)?.text).toBe('body')
     expect(listStoreKeys(store)).toContain('momai_emails_v1_body_acc_1_1')
 
     const accountsStore = createMemoryStore()
-    emailStorageCache.setAccounts(
-      [{ id: 'acc_1', email: 'me@example.com', active: true } as any],
-      accountsStore
-    )
-    expect(emailStorageCache.getAccounts(accountsStore)).toEqual([
-      { id: 'acc_1', email: 'me@example.com', active: true }
-    ])
+    const account: PublicEmailAccount = {
+      id: 'acc_1',
+      name: 'Me',
+      email: 'me@example.com',
+      provider: 'gmail',
+      imap: { host: 'imap.gmail.com', port: 993, secure: true },
+      smtp: { host: 'smtp.gmail.com', port: 465, secure: true },
+      createdAt: 0,
+      updatedAt: 0,
+      active: true,
+      status: 'connected'
+    }
+    emailStorageCache.setAccounts([account], accountsStore)
+    expect(emailStorageCache.getAccounts(accountsStore)).toEqual([account])
     expect(accountsStore.getItem('momai_emails_v1_accounts')).not.toBeNull()
   })
 

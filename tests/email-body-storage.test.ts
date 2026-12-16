@@ -1,33 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { createFakeLocalStorage, setGlobalLocalStorage } from './helpers/fake-storage'
 import { emailStorageCache, MAX_STORED_BODY_CHARS } from '../src/services/cache'
 import type { EmailMessage } from '../src/services/types'
-
-function createLocalStorageMock(quota = Number.POSITIVE_INFINITY) {
-  const store = new Map<string, string>()
-  const usedChars = () => Array.from(store.values()).reduce((total, value) => total + value.length, 0)
-  return {
-    get length() {
-      return store.size
-    },
-    key: (index: number) => Array.from(store.keys())[index] ?? null,
-    getItem: (key: string) => (store.has(key) ? (store.get(key) as string) : null),
-    setItem: (key: string, value: string) => {
-      const next = String(value)
-      const current = store.get(key)
-      const delta = next.length - (current ? current.length : 0)
-      if (usedChars() + delta > quota) {
-        const error = new Error('QuotaExceededError')
-        error.name = 'QuotaExceededError'
-        throw error
-      }
-      store.set(key, next)
-    },
-    removeItem: (key: string) => {
-      store.delete(key)
-    },
-    clear: () => store.clear()
-  }
-}
 
 function makeEmail(overrides: Partial<EmailMessage> = {}): EmailMessage {
   return {
@@ -49,11 +23,11 @@ function makeEmail(overrides: Partial<EmailMessage> = {}): EmailMessage {
 
 describe('persistent email body storage', () => {
   beforeEach(() => {
-    globalThis.localStorage = createLocalStorageMock() as any
+    setGlobalLocalStorage(createFakeLocalStorage())
   })
 
   afterEach(() => {
-    globalThis.localStorage = undefined as any
+    setGlobalLocalStorage(undefined)
   })
 
   it('strips attachment payloads before persisting a body', () => {
@@ -88,7 +62,7 @@ describe('persistent email body storage', () => {
   })
 
   it('evicts old bodies to make room when the quota is hit', () => {
-    globalThis.localStorage = createLocalStorageMock(1200) as any
+    setGlobalLocalStorage(createFakeLocalStorage({ quota: 1200 }))
 
     emailStorageCache.setEmailBody('acc_1', 'a', makeEmail({ id: 'a', text: 'a'.repeat(500) }))
     emailStorageCache.setEmailBody('acc_1', 'b', makeEmail({ id: 'b', text: 'b'.repeat(500) }))

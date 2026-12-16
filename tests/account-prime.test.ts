@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import type { AccountManagerModule, EmailClientTestApi, NewEmailEvent } from './helpers/worker-test-types'
 
-const { AccountManager } = require('../account-manager.ts')
-const emailClient = require('../email-client.ts')
+const { AccountManager } = require('../account-manager.ts') as AccountManagerModule
+const emailClient = require('../email-client.ts') as EmailClientTestApi
 
 describe('AccountManager primeAccount resilience', () => {
   let tmpDir: string
@@ -14,6 +15,7 @@ describe('AccountManager primeAccount resilience', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     } catch {}
@@ -23,62 +25,35 @@ describe('AccountManager primeAccount resilience', () => {
     const manager = new AccountManager(tmpDir)
     const fakeAccount = { id: 'acc_test_1', email: 'test@example.com' }
 
-    // Mock getMailboxStatus returning uidNext
-    const origGetMailboxStatus = emailClient.getMailboxStatus
-    const origFetchMessages = emailClient.fetchMessages
-
-    emailClient.getMailboxStatus = vi.fn(async () => ({
+    vi.spyOn(emailClient, 'getMailboxStatus').mockResolvedValue({
       ok: true,
       messages: 10,
       unseen: 2,
       uidNext: 105
-    }))
-
-    // Simulate fetchMessages throwing "Command failed"
-    emailClient.fetchMessages = vi.fn(async () => {
-      throw new Error('Command failed')
     })
+    // Simulate fetchMessages throwing "Command failed"
+    vi.spyOn(emailClient, 'fetchMessages').mockRejectedValue(new Error('Command failed'))
 
-    try {
-      await manager.primeAccount(fakeAccount.id, fakeAccount)
-      // Should not throw, and should establish baseline 104 (uidNext - 1)
-      expect(manager.lastSeenUids.get(fakeAccount.id)).toBe(104)
-      expect(manager.unreadCounts.get(fakeAccount.id)).toBe(2)
-    } finally {
-      emailClient.getMailboxStatus = origGetMailboxStatus
-      emailClient.fetchMessages = origFetchMessages
-    }
+    await manager.primeAccount(fakeAccount.id, fakeAccount)
+    // Should not throw, and should establish baseline 104 (uidNext - 1)
+    expect(manager.lastSeenUids.get(fakeAccount.id)).toBe(104)
+    expect(manager.unreadCounts.get(fakeAccount.id)).toBe(2)
   })
 
   it('leaves baseline unset on catastrophic connection failure so the next poll retries', async () => {
     const manager = new AccountManager(tmpDir)
     const fakeAccount = { id: 'acc_test_2', email: 'broken@example.com' }
 
-    const origGetMailboxStatus = emailClient.getMailboxStatus
-    const origFetchMessages = emailClient.fetchMessages
+    vi.spyOn(emailClient, 'getMailboxStatus').mockRejectedValue(new Error('Connection refused'))
+    vi.spyOn(emailClient, 'fetchMessages').mockRejectedValue(new Error('Connection refused'))
 
-    emailClient.getMailboxStatus = vi.fn(async () => {
-      throw new Error('Connection refused')
-    })
-    emailClient.fetchMessages = vi.fn(async () => {
-      throw new Error('Connection refused')
-    })
-
-    try {
-      await manager.primeAccount(fakeAccount.id, fakeAccount)
-      expect(manager.lastSeenUids.has(fakeAccount.id)).toBe(false)
-    } finally {
-      emailClient.getMailboxStatus = origGetMailboxStatus
-      emailClient.fetchMessages = origFetchMessages
-    }
+    await manager.primeAccount(fakeAccount.id, fakeAccount)
+    expect(manager.lastSeenUids.has(fakeAccount.id)).toBe(false)
   })
 
   it('coalesces concurrent primeAccount calls per account (single-flight)', async () => {
     const manager = new AccountManager(tmpDir)
     const fakeAccount = { id: 'acc_single', email: 'single@example.com' }
-
-    const origGetMailboxStatus = emailClient.getMailboxStatus
-    const origFetchMessages = emailClient.fetchMessages
 
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
@@ -88,60 +63,47 @@ describe('AccountManager primeAccount resilience', () => {
       await gate
       return { ok: true, messages: 1, unseen: 1, uidNext: 10 }
     })
-    emailClient.getMailboxStatus = statusSpy
-    emailClient.fetchMessages = vi.fn(async () => ({ messages: [], total: 0, hasMore: false }))
+    vi.spyOn(emailClient, 'getMailboxStatus').mockImplementation(statusSpy)
+    vi.spyOn(emailClient, 'fetchMessages').mockResolvedValue({ messages: [], total: 0, hasMore: false })
 
-    try {
-      const first = manager.primeAccount(fakeAccount.id, fakeAccount)
-      const second = manager.primeAccount(fakeAccount.id, fakeAccount)
-      release()
-      await Promise.all([first, second])
-      expect(statusSpy).toHaveBeenCalledTimes(1)
-      expect(manager.lastSeenUids.get(fakeAccount.id)).toBe(9)
-    } finally {
-      emailClient.getMailboxStatus = origGetMailboxStatus
-      emailClient.fetchMessages = origFetchMessages
-    }
+    const first = manager.primeAccount(fakeAccount.id, fakeAccount)
+    const second = manager.primeAccount(fakeAccount.id, fakeAccount)
+    release()
+    await Promise.all([first, second])
+    expect(statusSpy).toHaveBeenCalledTimes(1)
+    expect(manager.lastSeenUids.get(fakeAccount.id)).toBe(9)
   })
 
   it('dispose clears background timers', () => {
     const manager = new AccountManager(tmpDir)
-    ;(manager as any).startBackgroundPoller()
-    ;(manager as any).scheduleImmediateCheck(50)
-    const poll = (manager as any).pollInterval
-    const immediate = (manager as any).immediateCheckTimer
+    manager.startBackgroundPoller()
+    manager.scheduleImmediateCheck(50)
+    const poll = manager.pollInterval
+    const immediate = manager.immediateCheckTimer
     expect(poll).toBeTruthy()
     expect(immediate).toBeTruthy()
     manager.dispose()
-    expect((manager as any).pollInterval).toBeNull()
-    expect((manager as any).immediateCheckTimer).toBeNull()
+    expect(manager.pollInterval).toBeNull()
+    expect(manager.immediateCheckTimer).toBeNull()
   })
 
   it('skips redundant 50-message fetch during primeAccount when STATUS already provides uidNext', async () => {
     const manager = new AccountManager(tmpDir)
     const fakeAccount = { id: 'acc_fast_prime', email: 'fast@example.com' }
 
-    const origGetMailboxStatus = emailClient.getMailboxStatus
-    const origFetchMessages = emailClient.fetchMessages
-
-    emailClient.getMailboxStatus = vi.fn(async () => ({
+    vi.spyOn(emailClient, 'getMailboxStatus').mockResolvedValue({
       ok: true,
       messages: 42,
       unseen: 3,
       uidNext: 201
-    }))
+    })
     const fetchSpy = vi.fn(async () => ({ messages: [], total: 0, hasMore: false }))
-    emailClient.fetchMessages = fetchSpy
+    vi.spyOn(emailClient, 'fetchMessages').mockImplementation(fetchSpy)
 
-    try {
-      await manager.primeAccount(fakeAccount.id, fakeAccount)
-      expect(manager.lastSeenUids.get(fakeAccount.id)).toBe(200)
-      expect(manager.unreadCounts.get(fakeAccount.id)).toBe(3)
-      expect(fetchSpy).not.toHaveBeenCalled()
-    } finally {
-      emailClient.getMailboxStatus = origGetMailboxStatus
-      emailClient.fetchMessages = origFetchMessages
-    }
+    await manager.primeAccount(fakeAccount.id, fakeAccount)
+    expect(manager.lastSeenUids.get(fakeAccount.id)).toBe(200)
+    expect(manager.unreadCounts.get(fakeAccount.id)).toBe(3)
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it('emits onNewEmail immediately when foreground INBOX listing observes a newer UID', async () => {
@@ -150,8 +112,8 @@ describe('AccountManager primeAccount resilience', () => {
     manager.accounts.set(fakeAccount.id, fakeAccount)
     manager.lastSeenUids.set(fakeAccount.id, 100)
 
-    const events: any[] = []
-    manager.setOnNewEmail((evt: any) => events.push(evt))
+    const events: NewEmailEvent[] = []
+    manager.setOnNewEmail((evt) => events.push(evt))
 
     await manager.observeFetchedInboxMessages(fakeAccount.id, [
       { id: '102', uid: 102, subject: 'Newest arrival', from: { name: 'Alice', address: 'alice@example.com' } },

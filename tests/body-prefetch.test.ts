@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { BodyPrefetcher } from '../src/services/body-prefetch'
 import type { EmailMessage } from '../src/services/types'
+import { deferred, flushMicrotasks, waitUntil } from './helpers/async'
 
 function makeMessage(id: string, folder = 'INBOX'): EmailMessage {
   return {
@@ -17,10 +18,6 @@ function makeMessage(id: string, folder = 'INBOX'): EmailMessage {
     starred: false,
     snippet: ''
   }
-}
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 describe('BodyPrefetcher', () => {
@@ -42,10 +39,11 @@ describe('BodyPrefetcher', () => {
     })
 
     prefetcher.enqueue('acc_1', [makeMessage('1'), makeMessage('2')])
-    await wait(20)
-
-    expect(fetched).toEqual(['1', '2'])
-    expect(loaded).toEqual(['1', '2'])
+    await waitUntil(() => {
+      expect(fetched).toEqual(['1', '2'])
+      expect(loaded).toEqual(['1', '2'])
+      expect(prefetcher.pendingCount).toBe(0)
+    })
   })
 
   it('skips messages that are already cached', async () => {
@@ -63,24 +61,22 @@ describe('BodyPrefetcher', () => {
     })
 
     prefetcher.enqueue('acc_1', [makeMessage('1'), makeMessage('2')])
-    await wait(20)
-
-    expect(fetched).toEqual(['2'])
+    await waitUntil(() => {
+      expect(fetched).toEqual(['2'])
+      expect(prefetcher.pendingCount).toBe(0)
+    })
   })
 
   it('processes urgent tasks before the low priority queue', async () => {
     const prefetcher = new BodyPrefetcher()
     const fetched: string[] = []
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    const gate = deferred()
 
     prefetcher.configure({
       isCached: () => false,
       fetchBody: async (message) => {
         fetched.push(message.id)
-        if (message.id === 'a') await gate
+        if (message.id === 'a') await gate.promise
         return { ok: true, email: message }
       },
       onBodyLoaded: () => {},
@@ -89,25 +85,23 @@ describe('BodyPrefetcher', () => {
 
     prefetcher.enqueue('acc_1', [makeMessage('a'), makeMessage('b')])
     prefetcher.enqueue('acc_1', [makeMessage('z')], 'urgent')
-    release()
-    await wait(20)
-
-    expect(fetched).toEqual(['a', 'z', 'b'])
+    gate.resolve()
+    await waitUntil(() => {
+      expect(fetched).toEqual(['a', 'z', 'b'])
+      expect(prefetcher.pendingCount).toBe(0)
+    })
   })
 
   it('does not fetch the same message twice while it is queued or in flight', async () => {
     const prefetcher = new BodyPrefetcher()
     const fetched: string[] = []
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    const gate = deferred()
 
     prefetcher.configure({
       isCached: () => false,
       fetchBody: async (message) => {
         fetched.push(message.id)
-        await gate
+        await gate.promise
         return { ok: true, email: message }
       },
       onBodyLoaded: () => {},
@@ -116,10 +110,11 @@ describe('BodyPrefetcher', () => {
 
     prefetcher.enqueue('acc_1', [makeMessage('1')])
     prefetcher.enqueue('acc_1', [makeMessage('1')], 'urgent')
-    release()
-    await wait(20)
-
-    expect(fetched).toEqual(['1'])
+    gate.resolve()
+    await waitUntil(() => {
+      expect(fetched).toEqual(['1'])
+      expect(prefetcher.pendingCount).toBe(0)
+    })
   })
 
   it('retries failed fetches a bounded number of times', async () => {
@@ -138,24 +133,23 @@ describe('BodyPrefetcher', () => {
     })
 
     prefetcher.enqueue('acc_1', [makeMessage('1')])
-    await wait(30)
-
-    expect(calls).toBe(2)
-    expect(prefetcher.pendingCount).toBe(0)
+    await waitUntil(() => {
+      expect(calls).toBe(2)
+      expect(prefetcher.pendingCount).toBe(0)
+    })
   })
 
   it('stop() cancels the in-flight fetch and drops the queue', async () => {
     const prefetcher = new BodyPrefetcher()
     const loaded: string[] = []
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    const gate = deferred()
+    let fetchCompleted = false
 
     prefetcher.configure({
       isCached: () => false,
       fetchBody: async (message) => {
-        await gate
+        await gate.promise
+        fetchCompleted = true
         return { ok: true, email: message }
       },
       onBodyLoaded: (_accountId, message) => {
@@ -166,9 +160,9 @@ describe('BodyPrefetcher', () => {
 
     prefetcher.enqueue('acc_1', [makeMessage('1'), makeMessage('2')])
     prefetcher.stop()
-    release()
-    await wait(20)
-
+    gate.resolve()
+    await waitUntil(() => expect(fetchCompleted).toBe(true))
+    await flushMicrotasks()
     expect(loaded).toEqual([])
     expect(prefetcher.pendingCount).toBe(0)
   })

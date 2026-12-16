@@ -1,32 +1,18 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import type {
+  AccountManagerModule,
+  EmailClientTestApi,
+  FakeKeychainOptions
+} from './helpers/worker-test-types'
+import { createFakeHostStorage } from './helpers/fake-storage'
 
-const { AccountManager } = require('../account-manager.ts')
-const emailClient = require('../email-client.ts')
-const { installFakeKeychain } = require('./helpers/fake-keychain.ts')
-
-function memoryStorage() {
-  const map = new Map<string, any>()
-  return {
-    map,
-    async get(key: string) {
-      return map.has(key) ? map.get(key) : null
-    },
-    async set(key: string, value: any) {
-      map.set(key, value)
-    },
-    async delete(key: string) {
-      map.delete(key)
-    }
-  }
-}
-
-const originalEmailClient = {
-  testAccountConnection: emailClient.testAccountConnection,
-  getMailboxStatus: emailClient.getMailboxStatus,
-  fetchMessages: emailClient.fetchMessages
+const { AccountManager } = require('../account-manager.ts') as AccountManagerModule
+const emailClient = require('../email-client.ts') as EmailClientTestApi
+const { installFakeKeychain } = require('./helpers/fake-keychain.ts') as {
+  installFakeKeychain: (options?: FakeKeychainOptions) => () => void
 }
 
 describe('AccountManager remembered passwords', () => {
@@ -38,15 +24,13 @@ describe('AccountManager remembered passwords', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'momai-emails-remember-'))
     // Keep account creation offline: accept the connection and let the UID
     // priming finish without touching the network.
-    emailClient.testAccountConnection = async () => ({ ok: true })
-    emailClient.getMailboxStatus = async () => ({ ok: false, error: 'offline in test' })
-    emailClient.fetchMessages = async () => ({ messages: [] })
+    vi.spyOn(emailClient, 'testAccountConnection').mockResolvedValue({ ok: true })
+    vi.spyOn(emailClient, 'getMailboxStatus').mockResolvedValue({ ok: false, error: 'offline in test' })
+    vi.spyOn(emailClient, 'fetchMessages').mockResolvedValue({ messages: [] })
   })
 
   afterEach(() => {
-    emailClient.testAccountConnection = originalEmailClient.testAccountConnection
-    emailClient.getMailboxStatus = originalEmailClient.getMailboxStatus
-    emailClient.fetchMessages = originalEmailClient.fetchMessages
+    vi.restoreAllMocks()
     restoreKeychain()
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -54,7 +38,7 @@ describe('AccountManager remembered passwords', () => {
   })
 
   it('stores the password when connecting with "remember password" enabled', async () => {
-    const manager = new AccountManager(tmpDir, { storage: memoryStorage() })
+    const manager = new AccountManager(tmpDir, { storage: createFakeHostStorage() })
     const res = await manager.addOrUpdateAccount({
       email: 'User@Gmail.com',
       password: 'abcd efgh ijkl mnop',
@@ -67,7 +51,7 @@ describe('AccountManager remembered passwords', () => {
   })
 
   it('never remembers a password when the option is not sent', async () => {
-    const manager = new AccountManager(tmpDir, { storage: memoryStorage() })
+    const manager = new AccountManager(tmpDir, { storage: createFakeHostStorage() })
     await manager.addOrUpdateAccount({
       email: 'plain@example.com',
       password: 'secret123',
@@ -78,7 +62,7 @@ describe('AccountManager remembered passwords', () => {
   })
 
   it('keeps the remembered password after the account is disconnected', async () => {
-    const manager = new AccountManager(tmpDir, { storage: memoryStorage() })
+    const manager = new AccountManager(tmpDir, { storage: createFakeHostStorage() })
     const res = await manager.addOrUpdateAccount({
       email: 'user@gmail.com',
       password: 'abcdefghijklmnop',
@@ -92,7 +76,7 @@ describe('AccountManager remembered passwords', () => {
   })
 
   it('forgets a previously remembered password when reconnecting with the option unchecked', async () => {
-    const manager = new AccountManager(tmpDir, { storage: memoryStorage() })
+    const manager = new AccountManager(tmpDir, { storage: createFakeHostStorage() })
     await manager.addOrUpdateAccount({
       email: 'user@gmail.com',
       password: 'abcdefghijklmnop',
@@ -109,7 +93,7 @@ describe('AccountManager remembered passwords', () => {
   })
 
   it('forgets on demand without touching other entries', async () => {
-    const manager = new AccountManager(tmpDir, { storage: memoryStorage() })
+    const manager = new AccountManager(tmpDir, { storage: createFakeHostStorage() })
     await manager.rememberPassword('a@example.com', 'pass-a')
     await manager.rememberPassword('b@example.com', 'pass-b')
 

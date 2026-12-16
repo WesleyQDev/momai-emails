@@ -10,6 +10,7 @@ import {
   isKnownDraftMessage
 } from '../src/services/draft'
 import { createMemoryStore } from '../src/services/storage'
+import { waitUntil } from './helpers/async'
 
 describe('draft content guard (close saves, empty does not)', () => {
   it('treats a fully empty composer as no draft', () => {
@@ -101,9 +102,7 @@ describe('background draft save (close is immediate)', () => {
     )
     expect(started).toBe(true)
     expect(onClose).toHaveBeenCalledTimes(1)
-    await Promise.resolve()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(onError).toHaveBeenCalledTimes(1)
+    await waitUntil(() => expect(onError).toHaveBeenCalledTimes(1))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

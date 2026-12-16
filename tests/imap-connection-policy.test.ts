@@ -2,10 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import type { AccountManagerModule, EmailClientTestApi } from './helpers/worker-test-types'
 
-const { AccountManager } = require('../account-manager.ts')
-const emailClient = require('../email-client.ts')
-const policy = require('../imap-connection-policy.ts')
+const { AccountManager } = require('../account-manager.ts') as AccountManagerModule
+const emailClient = require('../email-client.ts') as EmailClientTestApi
+const policy = require('../imap-connection-policy.ts') as {
+  classifyImapError(err: unknown): string
+  computeQuotaCooldownMs(attempt: number): number
+  QUOTA_MAX_DELAY_MS: number
+}
 
 describe('imap-connection-policy classification', () => {
   it('classifies Gmail simultaneous-connection failures as quota', () => {
@@ -39,6 +44,7 @@ describe('AccountManager quota backoff and log throttle', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -48,82 +54,72 @@ describe('AccountManager quota backoff and log throttle', () => {
   it('skips background checks while quota cooldown is active and logs once', async () => {
     const manager = new AccountManager(tmpDir)
     const account = { id: 'acc_quota', email: 'quota@gmail.com' }
-    ;(manager as any).accounts.set(account.id, account)
-    ;(manager as any).lastSeenUids.set(account.id, 100)
+    manager.accounts.set(account.id, account)
+    manager.lastSeenUids.set(account.id, 100)
 
-    const origStatus = emailClient.getMailboxStatus
-    const origFetch = emailClient.fetchMessages
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const statusSpy = vi
+      .spyOn(emailClient, 'getMailboxStatus')
+      .mockResolvedValue({ ok: true, messages: 1, unseen: 1, uidNext: 102 })
+    const fetchSpy = vi
+      .spyOn(emailClient, 'fetchMessages')
+      .mockRejectedValue(new Error('Too many simultaneous connections. (Failure)'))
 
-    emailClient.getMailboxStatus = vi.fn(async () => ({ ok: true, messages: 1, unseen: 1, uidNext: 102 }))
-    emailClient.fetchMessages = vi.fn(async () => {
-      throw new Error('Too many simultaneous connections. (Failure)')
-    })
+    await manager.checkAllAccountsForNewEmails()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    const firstLogCalls = logSpy.mock.calls.length
 
-    try {
-      await manager.checkAllAccountsForNewEmails()
-      expect(emailClient.fetchMessages).toHaveBeenCalledTimes(1)
-      const firstLogCalls = logSpy.mock.calls.length
-
-      await manager.checkAllAccountsForNewEmails()
-      expect(emailClient.fetchMessages).toHaveBeenCalledTimes(1)
-      expect(logSpy.mock.calls.length).toBe(firstLogCalls)
-    } finally {
-      emailClient.getMailboxStatus = origStatus
-      emailClient.fetchMessages = origFetch
-      logSpy.mockRestore()
-    }
+    await manager.checkAllAccountsForNewEmails()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(statusSpy).toHaveBeenCalled()
+    expect(logSpy.mock.calls.length).toBe(firstLogCalls)
   })
 
   it('backs off network failures with its own cooldown (not the quota cooldown)', async () => {
     const manager = new AccountManager(tmpDir)
     const account = { id: 'acc_offline', email: 'offline@gmail.com' }
-    ;(manager as any).accounts.set(account.id, account)
-    ;(manager as any).lastSeenUids.set(account.id, 50)
+    manager.accounts.set(account.id, account)
+    manager.lastSeenUids.set(account.id, 50)
 
-    const origStatus = emailClient.getMailboxStatus
-    const origFetch = emailClient.fetchMessages
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
-
-    emailClient.getMailboxStatus = vi.fn(async () => ({ ok: true, messages: 1, unseen: 0, uidNext: 52 }))
-    emailClient.fetchMessages = vi.fn(async () => {
-      throw Object.assign(new Error('getaddrinfo EAI_AGAIN imap.gmail.com'), { code: 'EAI_AGAIN' })
+    vi.spyOn(emailClient, 'getMailboxStatus').mockResolvedValue({
+      ok: true,
+      messages: 1,
+      unseen: 0,
+      uidNext: 52
     })
+    const fetchSpy = vi.spyOn(emailClient, 'fetchMessages').mockRejectedValue(
+      Object.assign(new Error('getaddrinfo EAI_AGAIN imap.gmail.com'), { code: 'EAI_AGAIN' })
+    )
 
-    try {
-      await manager.checkAllAccountsForNewEmails()
-      expect((manager as any).quotaCooldownUntil.has(account.id)).toBe(false)
-      expect((manager as any).networkCooldownUntil.has(account.id)).toBe(true)
-      await manager.checkAllAccountsForNewEmails()
-      expect(emailClient.fetchMessages).toHaveBeenCalledTimes(1)
-    } finally {
-      emailClient.getMailboxStatus = origStatus
-      emailClient.fetchMessages = origFetch
-      logSpy.mockRestore()
-    }
+    await manager.checkAllAccountsForNewEmails()
+    expect(manager.quotaCooldownUntil.has(account.id)).toBe(false)
+    expect(manager.networkCooldownUntil.has(account.id)).toBe(true)
+    await manager.checkAllAccountsForNewEmails()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(logSpy.mock.calls.length).toBeGreaterThanOrEqual(0)
   })
 
   it('does not open the inbox when STATUS reports no new message', async () => {
     const manager = new AccountManager(tmpDir)
     const account = { id: 'acc_idle', email: 'idle@gmail.com' }
-    ;(manager as any).accounts.set(account.id, account)
-    ;(manager as any).lastSeenUids.set(account.id, 100)
-
-    const origStatus = emailClient.getMailboxStatus
-    const origFetch = emailClient.fetchMessages
+    manager.accounts.set(account.id, account)
+    manager.lastSeenUids.set(account.id, 100)
 
     // UIDNEXT - 1 === last seen UID: nothing arrived since the previous poll.
-    emailClient.getMailboxStatus = vi.fn(async () => ({ ok: true, messages: 5, unseen: 2, uidNext: 101 }))
-    emailClient.fetchMessages = vi.fn(async () => ({ messages: [], hasMore: false, total: 5 }))
+    vi.spyOn(emailClient, 'getMailboxStatus').mockResolvedValue({
+      ok: true,
+      messages: 5,
+      unseen: 2,
+      uidNext: 101
+    })
+    const fetchSpy = vi
+      .spyOn(emailClient, 'fetchMessages')
+      .mockResolvedValue({ messages: [], hasMore: false, total: 5 })
 
-    try {
-      await manager.checkAllAccountsForNewEmails()
-      // An idle poll must not fetch the inbox: Gmail counts every download
-      // against its 2500 MB/day IMAP quota.
-      expect(emailClient.fetchMessages).not.toHaveBeenCalled()
-    } finally {
-      emailClient.getMailboxStatus = origStatus
-      emailClient.fetchMessages = origFetch
-    }
+    await manager.checkAllAccountsForNewEmails()
+    // An idle poll must not fetch the inbox: Gmail counts every download
+    // against its 2500 MB/day IMAP quota.
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

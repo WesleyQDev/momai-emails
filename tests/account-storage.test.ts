@@ -2,23 +2,17 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import type { AccountManagerModule } from './helpers/worker-test-types'
+import { createFakeHostStorage } from './helpers/fake-storage'
 
-const { AccountManager } = require('../account-manager.ts')
+const { AccountManager, fetchAccountAvatar } = require('../account-manager.ts') as AccountManagerModule
 
-function memoryStorage() {
-  const map = new Map<string, any>()
-  return {
-    map,
-    async get(key: string) {
-      return map.has(key) ? map.get(key) : null
-    },
-    async set(key: string, value: any) {
-      map.set(key, value)
-    },
-    async delete(key: string) {
-      map.delete(key)
-    }
-  }
+interface MockFetchResponse {
+  ok: boolean
+  status: number
+  headers: { get: (name: string) => string }
+  json?: () => Promise<unknown>
+  arrayBuffer?: () => Promise<ArrayBuffer>
 }
 
 describe('AccountManager host storage migration', () => {
@@ -35,7 +29,7 @@ describe('AccountManager host storage migration', () => {
   })
 
   it('persists notification prefs through injected host storage without touching JSON files', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const manager = new AccountManager(tmpDir, { storage })
     const prefs = await manager.setNotificationPrefs({ primaryOnly: false, unreadWindowHours: 24 })
     expect(prefs.primaryOnly).toBe(false)
@@ -50,7 +44,7 @@ describe('AccountManager host storage migration', () => {
       JSON.stringify({ primaryOnly: false, unreadWindowHours: 24 }),
       'utf8'
     )
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const manager = new AccountManager(tmpDir, { storage })
     const prefs = await manager.getNotificationPrefs()
     expect(prefs.primaryOnly).toBe(false)
@@ -58,7 +52,7 @@ describe('AccountManager host storage migration', () => {
   })
 
   it('persists a custom avatar through host storage across restarts', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const manager = new AccountManager(tmpDir, { storage })
     const avatar = `data:image/jpeg;base64,${'A'.repeat(20_000)}`
     expect(await manager.setAvatar('acc_1', avatar)).toBe(true)
@@ -70,7 +64,7 @@ describe('AccountManager host storage migration', () => {
   })
 
   it('rejects oversized or non-image avatars instead of storing them', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const manager = new AccountManager(tmpDir, { storage })
     expect(await manager.setAvatar('acc_1', 'not-a-data-url')).toBe(false)
     expect(await manager.setAvatar('acc_1', `data:image/jpeg;base64,${'A'.repeat(1_500_000)}`)).toBe(false)
@@ -78,7 +72,7 @@ describe('AccountManager host storage migration', () => {
   })
 
   it('preserves avatar when account is removed so reconnecting restores the profile photo', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const manager = new AccountManager(tmpDir, { storage })
     const avatar = `data:image/jpeg;base64,${'A'.repeat(20_000)}`
     await manager.setAvatar('acc_1', avatar)
@@ -93,12 +87,11 @@ describe('AccountManager host storage migration', () => {
   })
 
   it('automatically resolves and persists the original account avatar when connecting or querying an account', async () => {
-    const { fetchAccountAvatar } = require('../account-manager.ts')
     const samplePng = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
       'base64'
     )
-    const mockFetch = async (url: string) => {
+    const mockFetch = async (url: string): Promise<MockFetchResponse> => {
       if (url.includes('gravatar.com')) {
         return { ok: false, status: 404, headers: { get: () => 'text/plain' } }
       }
@@ -133,19 +126,21 @@ describe('AccountManager host storage migration', () => {
           ok: true,
           status: 200,
           headers: { get: () => 'image/png' },
-          arrayBuffer: async () => samplePng.buffer.slice(samplePng.byteOffset, samplePng.byteOffset + samplePng.byteLength)
+          arrayBuffer: async () =>
+            samplePng.buffer.slice(samplePng.byteOffset, samplePng.byteOffset + samplePng.byteLength) as ArrayBuffer
         }
       }
       return { ok: false, status: 404, headers: { get: () => 'text/plain' } }
     }
+    const fetchImpl = mockFetch as unknown as typeof fetch
 
-    const resolved = await fetchAccountAvatar('user@gmail.com', mockFetch as any)
+    const resolved = await fetchAccountAvatar('user@gmail.com', fetchImpl)
     expect(resolved).toBe(`data:image/png;base64,${samplePng.toString('base64')}`)
 
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const manager = new AccountManager(tmpDir, {
       storage,
-      avatarFetcher: (email: string) => fetchAccountAvatar(email, mockFetch as any)
+      avatarFetcher: (email: string) => fetchAccountAvatar(email, fetchImpl)
     })
     manager.accounts.set('acc_user', { id: 'acc_user', email: 'user@gmail.com', active: true })
 
@@ -189,13 +184,12 @@ describe('AccountManager host storage migration', () => {
 
   it('rejects avatar writes for unknown accounts once accounts are loaded', async () => {
     const manager = new AccountManager(tmpDir)
-    ;(manager as any).accountsLoaded = true
+    manager.accountsLoaded = true
     const avatar = `data:image/jpeg;base64,${'A'.repeat(20_000)}`
     expect(await manager.setAvatar('acc_ghost', avatar)).toBe(false)
     expect(await manager.getAvatar('acc_ghost')).toBeNull()
-    ;(manager as any).accounts.set('acc_real', { id: 'acc_real', email: 'real@example.com' })
+    manager.accounts.set('acc_real', { id: 'acc_real', email: 'real@example.com' })
     expect(await manager.setAvatar('acc_real', avatar)).toBe(true)
     expect(await manager.getAvatar('acc_real')).toBe(avatar)
   })
 })
-

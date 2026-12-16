@@ -11,15 +11,16 @@ vi.mock('momai:sdk', () => ({
 }))
 
 import EmailShareCard, { mapShareFilesToAttachments } from '../src/share'
+import { getGlobalSdk, setGlobalSdk } from './helpers/globals'
 
-const originalSdk = (globalThis as any).MomAISDK
+const originalSdk = getGlobalSdk()
 
 afterEach(() => {
-  ;(globalThis as any).MomAISDK = originalSdk
+  setGlobalSdk(originalSdk)
 })
 
 function setLocale(locale: string): void {
-  ;(globalThis as any).MomAISDK = { i18n: { getLocale: () => locale } }
+  setGlobalSdk({ i18n: { getLocale: () => locale, onLocaleChange: () => () => {} } })
 }
 
 describe('share payload attachment mapping (UI-06)', () => {

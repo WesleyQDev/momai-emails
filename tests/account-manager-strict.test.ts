@@ -2,24 +2,10 @@ import { describe, expect, it, afterEach } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import type { AccountManagerModule } from './helpers/worker-test-types'
+import { createFakeHostStorage } from './helpers/fake-storage'
 
-const { AccountManager } = require('../account-manager.ts')
-
-function memoryStorage() {
-  const map = new Map<string, any>()
-  return {
-    map,
-    async get(key: string) {
-      return map.has(key) ? map.get(key) : null
-    },
-    async set(key: string, value: any) {
-      map.set(key, value)
-    },
-    async delete(key: string) {
-      map.delete(key)
-    }
-  }
-}
+const { AccountManager } = require('../account-manager.ts') as AccountManagerModule
 
 describe('AccountManager account resolution and notification prefs', () => {
   const tmpDirs: string[] = []
@@ -27,7 +13,7 @@ describe('AccountManager account resolution and notification prefs', () => {
   function makeManager() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'momai-emails-strict-'))
     tmpDirs.push(dir)
-    return new AccountManager(dir, { storage: memoryStorage() })
+    return new AccountManager(dir, { storage: createFakeHostStorage() })
   }
 
   afterEach(() => {
@@ -81,7 +67,7 @@ describe('AccountManager account resolution and notification prefs', () => {
   })
 
   it('caches notification prefs in memory and invalidates on set (BE-19)', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const originalGet = storage.get.bind(storage)
     let getCalls = 0
     storage.get = async (key: string) => {

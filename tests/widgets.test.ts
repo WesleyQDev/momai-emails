@@ -7,6 +7,7 @@ import EmailsUnreadWidget, {
   resolveUnreadAppearanceRowClass,
   resolveUnreadSizeLayout
 } from '../src/widgets/unread'
+import { getGlobalSdk, setGlobalSdk } from './helpers/globals'
 
 describe('emails widgets manifest', () => {
   it('declares unread widget for the gallery', () => {
@@ -40,18 +41,23 @@ describe('emails widgets manifest', () => {
 
 describe('emails unread widget props contract (UI-34)', () => {
   it('resolves customization labels at open time instead of module load', () => {
-    const original = (globalThis as any).MomAISDK
+    const original = getGlobalSdk()
     try {
-      ;(globalThis as any).MomAISDK = { i18n: { getLocale: () => 'pt-BR' } }
-      const customization = (EmailsUnreadWidget as any).customization
+      setGlobalSdk({ i18n: { getLocale: () => 'pt-BR', onLocaleChange: () => () => {} } })
+      const customization = (EmailsUnreadWidget as typeof EmailsUnreadWidget & {
+        customization: {
+          title(): string
+          options(): Array<{ label: string }>
+        }
+      }).customization
       expect(customization.title()).toBe('Personalizar não lidos')
       expect(customization.options()[0].label).toBe('Máximo de e-mails')
 
-      ;(globalThis as any).MomAISDK = { i18n: { getLocale: () => 'en-US' } }
+      setGlobalSdk({ i18n: { getLocale: () => 'en-US', onLocaleChange: () => () => {} } })
       expect(customization.title()).toBe('Customize unread')
       expect(customization.options()[0].label).toBe('Max emails')
     } finally {
-      ;(globalThis as any).MomAISDK = original
+      setGlobalSdk(original)
     }
   })
 

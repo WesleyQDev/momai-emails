@@ -2,26 +2,26 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import type {
+  AccountManagerModule,
+  EmailClientTestApi,
+  FakeKeychainOptions
+} from './helpers/worker-test-types'
+import { createFakeHostStorage } from './helpers/fake-storage'
 
-const { AccountManager } = require('../account-manager.ts')
-const emailClient = require('../email-client.ts')
-const { decryptFromStorage, decryptFromStorageDetailed } = require('../secure-storage-bridge.ts')
-const { installFakeKeychain, encryptLegacyForTest } = require('./helpers/fake-keychain.ts')
-
-function memoryStorage() {
-  const map = new Map<string, any>()
-  return {
-    map,
-    async get(key: string) {
-      return map.has(key) ? map.get(key) : null
-    },
-    async set(key: string, value: any) {
-      map.set(key, value)
-    },
-    async delete(key: string) {
-      map.delete(key)
-    }
-  }
+const { AccountManager } = require('../account-manager.ts') as AccountManagerModule
+const emailClient = require('../email-client.ts') as EmailClientTestApi
+const { decryptFromStorage, decryptFromStorageDetailed } = require('../secure-storage-bridge.ts') as {
+  decryptFromStorage(cipher: string): Promise<string | null>
+  decryptFromStorageDetailed(cipher: string): Promise<{
+    plain: string | null
+    legacy: boolean
+    migratedCiphertext: string | null
+  }>
+}
+const { installFakeKeychain, encryptLegacyForTest } = require('./helpers/fake-keychain.ts') as {
+  installFakeKeychain: (options?: FakeKeychainOptions) => () => void
+  encryptLegacyForTest: (plain: string) => string
 }
 
 describe('legacy aes: metadata migration (BE-09)', () => {
@@ -56,7 +56,7 @@ describe('legacy aes: metadata migration (BE-09)', () => {
       fs.mkdirSync(dir, { recursive: true })
       const legacyFile = path.join(dir, 'accounts.json.enc')
       fs.writeFileSync(legacyFile, legacyCipher, 'utf8')
-      const storage = memoryStorage()
+      const storage = createFakeHostStorage()
 
       const manager = new AccountManager(dir, { storage, avatarFetcher: null })
       expect(await manager.ensureAccountsLoaded()).toBe(true)
@@ -72,7 +72,7 @@ describe('legacy aes: metadata migration (BE-09)', () => {
   })
 
   it('keeps legacy reads working when the keychain is unavailable so the session is not broken', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const legacyFile = path.join(tmpDir, 'accounts.json.enc')
     const plain = JSON.stringify([
       { id: 'acc_fallback', email: 'fallback@example.com', password: 'pw', active: true }

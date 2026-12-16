@@ -1,31 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import type {
+  AccountManagerModule,
+  EmailClientTestApi,
+  FakeKeychainOptions
+} from './helpers/worker-test-types'
+import { createFakeHostStorage } from './helpers/fake-storage'
 
-const { AccountManager } = require('../account-manager.ts')
-const emailClient = require('../email-client.ts')
-const { installFakeKeychain } = require('./helpers/fake-keychain.ts')
-
-function memoryStorage() {
-  const map = new Map<string, any>()
-  return {
-    map,
-    async get(key: string) {
-      return map.has(key) ? map.get(key) : null
-    },
-    async set(key: string, value: any) {
-      map.set(key, value)
-    },
-    async delete(key: string) {
-      map.delete(key)
-    }
-  }
+const { AccountManager } = require('../account-manager.ts') as AccountManagerModule
+const emailClient = require('../email-client.ts') as EmailClientTestApi
+const { installFakeKeychain } = require('./helpers/fake-keychain.ts') as {
+  installFakeKeychain: (options?: FakeKeychainOptions) => () => void
 }
-
-const originalTestAccountConnection = emailClient.testAccountConnection
-const originalGetMailboxStatus = emailClient.getMailboxStatus
-const originalFetchMessages = emailClient.fetchMessages
 
 describe('AccountManager custom server validation (BE-13, BE-16)', () => {
   let tmpDir: string
@@ -34,15 +22,17 @@ describe('AccountManager custom server validation (BE-13, BE-16)', () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'momai-emails-server-validation-'))
     restoreKeychain = installFakeKeychain()
-    emailClient.testAccountConnection = async () => ({ ok: true, imapOk: true, smtpOk: true })
-    emailClient.getMailboxStatus = async () => ({ ok: false, error: 'offline in test' })
-    emailClient.fetchMessages = async () => ({ messages: [], total: 0, hasMore: false })
+    vi.spyOn(emailClient, 'testAccountConnection').mockResolvedValue({
+      ok: true,
+      imapOk: true,
+      smtpOk: true
+    })
+    vi.spyOn(emailClient, 'getMailboxStatus').mockResolvedValue({ ok: false, error: 'offline in test' })
+    vi.spyOn(emailClient, 'fetchMessages').mockResolvedValue({ messages: [], total: 0, hasMore: false })
   })
 
   afterEach(() => {
-    emailClient.testAccountConnection = originalTestAccountConnection
-    emailClient.getMailboxStatus = originalGetMailboxStatus
-    emailClient.fetchMessages = originalFetchMessages
+    vi.restoreAllMocks()
     restoreKeychain?.()
     restoreKeychain = null
     try {
@@ -51,9 +41,9 @@ describe('AccountManager custom server validation (BE-13, BE-16)', () => {
   })
 
   it('rejects missing e-mail/password and malformed or out-of-range server configs', async () => {
-    const manager = new AccountManager(tmpDir, { storage: memoryStorage(), avatarFetcher: null })
+    const manager = new AccountManager(tmpDir, { storage: createFakeHostStorage(), avatarFetcher: null })
     expect((await manager.addOrUpdateAccount({ email: '', password: 'pw' })).ok).toBe(false)
-    expect((await manager.addOrUpdateAccount({ email: 'a@b.com', password: undefined as any })).ok).toBe(false)
+    expect((await manager.addOrUpdateAccount({ email: 'a@b.com' })).ok).toBe(false)
 
     const missingCustomHost = await manager.addOrUpdateAccount({
       email: 'user@example.com',
@@ -80,7 +70,7 @@ describe('AccountManager custom server validation (BE-13, BE-16)', () => {
   })
 
   it('blocks loopback/private/link-local hosts unless allowPrivateHost is explicitly true', async () => {
-    const manager = new AccountManager(tmpDir, { storage: memoryStorage(), avatarFetcher: null })
+    const manager = new AccountManager(tmpDir, { storage: createFakeHostStorage(), avatarFetcher: null })
     const blocked = await manager.addOrUpdateAccount({
       email: 'user@example.com',
       password: 'pw',
@@ -106,17 +96,17 @@ describe('AccountManager custom server validation (BE-13, BE-16)', () => {
       smtp: { host: '127.0.0.1', port: 1025, secure: false }
     })
     expect(allowed.ok).toBe(true)
-    expect(allowed.account.imap.host).toBe('127.0.0.1')
+    expect(allowed.account.imap?.host).toBe('127.0.0.1')
   })
 
   it('strips password spaces only for app-password providers (BE-26)', async () => {
-    const manager = new AccountManager(tmpDir, { storage: memoryStorage(), avatarFetcher: null })
+    const manager = new AccountManager(tmpDir, { storage: createFakeHostStorage(), avatarFetcher: null })
     const gmail = await manager.addOrUpdateAccount({
       email: 'gmail.user@gmail.com',
       password: 'abcd efgh ijkl mnop'
     })
     expect(gmail.ok).toBe(true)
-    expect(manager.accounts.get(gmail.account.id).password).toBe('abcdefghijklmnop')
+    expect(manager.accounts.get(gmail.account.id)?.password).toBe('abcdefghijklmnop')
 
     const custom = await manager.addOrUpdateAccount({
       email: 'custom@example.com',
@@ -125,6 +115,6 @@ describe('AccountManager custom server validation (BE-13, BE-16)', () => {
       smtp: { host: 'smtp.example.com', port: 465, secure: true }
     })
     expect(custom.ok).toBe(true)
-    expect(manager.accounts.get(custom.account.id).password).toBe(' pass with spaces ')
+    expect(manager.accounts.get(custom.account.id)?.password).toBe(' pass with spaces ')
   })
 })

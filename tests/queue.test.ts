@@ -1,17 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { SequentialQueue } from '../src/services/queue'
-
-function wait(ms = 10): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-function deferred(): { promise: Promise<void>; release: () => void } {
-  let release = () => {}
-  const promise = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  return { promise, release }
-}
+import { deferred, flushMicrotasks, waitUntil } from './helpers/async'
 
 describe('SequentialQueue', () => {
   it('runs tasks one at a time, awaiting each before starting the next', async () => {
@@ -28,10 +17,9 @@ describe('SequentialQueue', () => {
 
     queue.enqueue([{ id: '1' }, { id: '2' }])
     queue.start()
-    await wait()
+    await waitUntil(() => expect(queue.isRunning).toBe(false))
 
     expect(events).toEqual(['start:1', 'end:1', 'start:2', 'end:2'])
-    expect(queue.isRunning).toBe(false)
     expect(queue.pendingCount).toBe(0)
   })
 
@@ -50,10 +38,10 @@ describe('SequentialQueue', () => {
     queue.enqueue([{ id: '1' }, { id: '2' }])
     queue.start()
     expect(queue.enqueue([{ id: '1' }, { id: '2' }])).toBe(0)
-    gate.release()
-    await wait()
+    gate.resolve()
+    await waitUntil(() => expect(calls).toEqual(['1', '2']))
 
-    expect(calls).toEqual(['1', '2'])
+    expect(queue.isRunning).toBe(false)
   })
 
   it('inserts front-priority tasks ahead of the pending queue', async () => {
@@ -71,10 +59,10 @@ describe('SequentialQueue', () => {
     queue.enqueue([{ id: 'a' }, { id: 'b' }])
     queue.start()
     queue.enqueue([{ id: 'z' }], 'front')
-    gate.release()
-    await wait()
+    gate.resolve()
+    await waitUntil(() => expect(calls).toEqual(['a', 'z', 'b']))
 
-    expect(calls).toEqual(['a', 'z', 'b'])
+    expect(queue.isRunning).toBe(false)
   })
 
   it('retries failed tasks up to maxAttempts and drops them afterwards', async () => {
@@ -91,18 +79,19 @@ describe('SequentialQueue', () => {
 
     queue.enqueue(['x'])
     queue.start()
-    await wait()
+    await waitUntil(() => {
+      expect(calls).toEqual(['x', 'x'])
+      expect(queue.isRunning).toBe(false)
+    })
 
-    expect(calls).toEqual(['x', 'x'])
     expect(queue.pendingCount).toBe(0)
-    expect(queue.isRunning).toBe(false)
 
     // A dropped key can be queued again later.
     succeed = true
     expect(queue.enqueue(['x'])).toBe(1)
     queue.start()
-    await wait()
-    expect(calls).toEqual(['x', 'x', 'x'])
+    await waitUntil(() => expect(calls).toEqual(['x', 'x', 'x']))
+    expect(queue.isRunning).toBe(false)
   })
 
   it('treats thrown execute errors as failures and retries them', async () => {
@@ -119,9 +108,11 @@ describe('SequentialQueue', () => {
 
     queue.enqueue(['x'])
     queue.start()
-    await wait()
+    await waitUntil(() => {
+      expect(calls).toEqual(['x', 'x'])
+      expect(queue.isRunning).toBe(false)
+    })
 
-    expect(calls).toEqual(['x', 'x'])
     expect(queue.pendingCount).toBe(0)
   })
 
@@ -138,8 +129,10 @@ describe('SequentialQueue', () => {
 
     queue.enqueue(['a', 'b'])
     queue.start()
-    await wait()
-    expect(delays).toEqual([25, 25])
+    await waitUntil(() => {
+      expect(delays).toEqual([25, 25])
+      expect(queue.isRunning).toBe(false)
+    })
 
     const pendingOnlyDelays: number[] = []
     const pendingOnly = new SequentialQueue<string>({
@@ -153,8 +146,10 @@ describe('SequentialQueue', () => {
     })
     pendingOnly.enqueue(['a', 'b'])
     pendingOnly.start()
-    await wait()
-    expect(pendingOnlyDelays).toEqual([10])
+    await waitUntil(() => {
+      expect(pendingOnlyDelays).toEqual([10])
+      expect(pendingOnly.isRunning).toBe(false)
+    })
   })
 
   it('stop() cancels the generation, drops the queue and ignores the in-flight result', async () => {
@@ -175,8 +170,8 @@ describe('SequentialQueue', () => {
     queue.enqueue(['a', 'b'])
     queue.start()
     queue.stop()
-    gate.release()
-    await wait()
+    gate.resolve()
+    await flushMicrotasks(8)
 
     expect(handled).toEqual([])
     expect(queue.pendingCount).toBe(0)
@@ -184,8 +179,8 @@ describe('SequentialQueue', () => {
 
     queue.enqueue(['c'])
     queue.start()
-    await wait()
-    expect(handled).toEqual(['c'])
+    await waitUntil(() => expect(handled).toEqual(['c']))
+    expect(queue.isRunning).toBe(false)
   })
 
   it('caps the queue with maxQueue, dropping from the tail and freeing dropped keys', async () => {
@@ -202,13 +197,13 @@ describe('SequentialQueue', () => {
     queue.enqueue([1, 2, 3])
     expect(queue.pendingCount).toBe(2)
     queue.start()
-    await wait()
-    expect(executed).toEqual([1, 2])
+    await waitUntil(() => expect(executed).toEqual([1, 2]))
+    expect(queue.isRunning).toBe(false)
 
     expect(queue.enqueue([3])).toBe(1)
     queue.start()
-    await wait()
-    expect(executed).toEqual([1, 2, 3])
+    await waitUntil(() => expect(executed).toEqual([1, 2, 3]))
+    expect(queue.isRunning).toBe(false)
   })
 
   it('sorts pending tasks without losing their keys', async () => {
@@ -224,9 +219,9 @@ describe('SequentialQueue', () => {
     queue.enqueue([3, 1, 2])
     queue.sortPending((a, b) => a - b)
     queue.start()
-    await wait()
+    await waitUntil(() => expect(order).toEqual([1, 2, 3]))
 
-    expect(order).toEqual([1, 2, 3])
+    expect(queue.isRunning).toBe(false)
   })
 
   it('applies the enqueue-time filter after the duplicate-key check', async () => {
@@ -246,9 +241,9 @@ describe('SequentialQueue', () => {
 
     expect(queue.enqueue(['skip', 'skip', 'run'])).toBe(1)
     queue.start()
-    await wait()
+    await waitUntil(() => expect(executed).toEqual(['run']))
 
     expect(filteredKeys).toEqual(['skip', 'skip', 'run'])
-    expect(executed).toEqual(['run'])
+    expect(queue.isRunning).toBe(false)
   })
 })

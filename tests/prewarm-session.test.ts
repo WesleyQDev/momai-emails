@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { FolderPrewarmer, type PrewarmTaskOptions } from '../src/services/prewarm'
 import type { EmailFolder } from '../src/services/types'
+import { deferred, flushMicrotasks, waitUntil } from './helpers/async'
 
 const FOLDERS: EmailFolder[] = [
   { path: 'INBOX', name: 'INBOX', role: 'inbox', unreadCount: 0, totalCount: 10 },
@@ -15,18 +16,11 @@ const CUSTOM_FOLDER: EmailFolder = {
   totalCount: 3
 }
 
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 describe('FolderPrewarmer session queue', () => {
   it('appends newly discovered folders without cancelling the running queue', async () => {
     const prewarmer = new FolderPrewarmer()
     const fetched: string[] = []
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    const gate = deferred()
 
     const base: PrewarmTaskOptions = {
       accountId: 'acc_1',
@@ -34,7 +28,7 @@ describe('FolderPrewarmer session queue', () => {
       isCached: () => false,
       fetchEmails: async (folderPath: string) => {
         fetched.push(folderPath)
-        if (folderPath === 'INBOX') await gate
+        if (folderPath === 'INBOX') await gate.promise
         return { ok: true, messages: [] }
       },
       onFolderLoaded: () => {},
@@ -44,11 +38,11 @@ describe('FolderPrewarmer session queue', () => {
     prewarmer.start(base)
     // Same account while running: must merge, not restart (no duplicate INBOX).
     prewarmer.start({ ...base, folders: [...FOLDERS, CUSTOM_FOLDER] })
-    release()
-    await wait(30)
-
-    expect(fetched).toEqual(['INBOX', 'Sent', 'Projects'])
-    expect(prewarmer.isActive()).toBe(false)
+    gate.resolve()
+    await waitUntil(() => {
+      expect(fetched).toEqual(['INBOX', 'Sent', 'Projects'])
+      expect(prewarmer.isActive()).toBe(false)
+    })
   })
 
   it('retries a failed folder a bounded number of times and drops it', async () => {
@@ -68,9 +62,10 @@ describe('FolderPrewarmer session queue', () => {
       maxAttempts: 2
     })
 
-    await wait(40)
-    expect(calls).toBe(2)
-    expect(prewarmer.isActive()).toBe(false)
+    await waitUntil(() => {
+      expect(calls).toBe(2)
+      expect(prewarmer.isActive()).toBe(false)
+    })
   })
 
   it('re-attempts a dropped folder on a later start', async () => {
@@ -90,21 +85,22 @@ describe('FolderPrewarmer session queue', () => {
     }
 
     prewarmer.start(options)
-    await wait(30)
-    expect(calls).toBe(2)
+    await waitUntil(() => {
+      expect(calls).toBe(2)
+      expect(prewarmer.isActive()).toBe(false)
+    })
 
     prewarmer.start(options)
-    await wait(20)
-    expect(calls).toBe(3)
+    await waitUntil(() => {
+      expect(calls).toBe(3)
+      expect(prewarmer.isActive()).toBe(false)
+    })
   })
 
   it('cancels the previous account queue when the account changes', async () => {
     const prewarmer = new FolderPrewarmer()
     const fetched: Array<{ acc: string; path: string }> = []
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    const gate = deferred()
 
     const optionsFor = (accountId: string): PrewarmTaskOptions => ({
       accountId,
@@ -112,7 +108,7 @@ describe('FolderPrewarmer session queue', () => {
       isCached: () => false,
       fetchEmails: async (folderPath: string) => {
         fetched.push({ acc: accountId, path: folderPath })
-        if (accountId === 'acc_a' && folderPath === 'INBOX') await gate
+        if (accountId === 'acc_a' && folderPath === 'INBOX') await gate.promise
         return { ok: true, messages: [] }
       },
       onFolderLoaded: () => {},
@@ -121,12 +117,14 @@ describe('FolderPrewarmer session queue', () => {
 
     prewarmer.start(optionsFor('acc_a'))
     prewarmer.start(optionsFor('acc_b'))
-    release()
-    await wait(30)
+    gate.resolve()
+    await waitUntil(() => {
+      expect(fetched).toContainEqual({ acc: 'acc_b', path: 'Sent' })
+      expect(prewarmer.isActive()).toBe(false)
+    })
 
     expect(fetched.filter((entry) => entry.acc === 'acc_a')).toEqual([{ acc: 'acc_a', path: 'INBOX' }])
     expect(fetched).toContainEqual({ acc: 'acc_b', path: 'INBOX' })
-    expect(fetched).toContainEqual({ acc: 'acc_b', path: 'Sent' })
   })
 
   it('stops immediately and clears queued work', async () => {
@@ -146,7 +144,7 @@ describe('FolderPrewarmer session queue', () => {
     })
 
     prewarmer.stop()
-    await wait(80)
+    await flushMicrotasks(8)
     expect(prewarmer.isActive()).toBe(false)
     expect(fetched.length).toBeLessThanOrEqual(1)
   })

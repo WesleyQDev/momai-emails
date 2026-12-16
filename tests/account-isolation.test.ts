@@ -1,30 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { emailStorageCache } from '../src/services/cache'
 import type { EmailMessage } from '../src/services/types'
+import { createFakeLocalStorage, setGlobalLocalStorage } from './helpers/fake-storage'
 
 describe('Multi-account cache isolation', () => {
-  const store = new Map<string, string>()
-
   beforeEach(() => {
-    store.clear()
-    globalThis.localStorage = {
-      getItem: (key: string) => (store.has(key) ? store.get(key) || null : null),
-      setItem: (key: string, value: string) => {
-        store.set(key, String(value))
-      },
-      removeItem: (key: string) => {
-        store.delete(key)
-      },
-      clear: () => {
-        store.clear()
-      },
-      key: (i: number) => Array.from(store.keys())[i] || null,
-      length: store.size
-    } as any
+    setGlobalLocalStorage(createFakeLocalStorage())
   })
 
   afterEach(() => {
-    store.clear()
+    setGlobalLocalStorage(undefined)
   })
 
   it('sanitizes and purges foreign account messages if present in storage cache', () => {
