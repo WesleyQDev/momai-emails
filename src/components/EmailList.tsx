@@ -59,6 +59,16 @@ const CATEGORY_BADGE_STYLE: Record<
   updates: { badgeBg: 'bg-warning', badgeText: 'text-white' }
 }
 
+/** Keeps only the selected ids still present in the current message set. */
+export function pruneSelectedIds(
+  selectedIds: ReadonlySet<string>,
+  messages: Pick<EmailMessage, 'id'>[]
+): Set<string> {
+  if (selectedIds.size === 0) return new Set(selectedIds)
+  const presentIds = new Set(messages.map((m) => m.id))
+  return new Set([...selectedIds].filter((id) => presentIds.has(id)))
+}
+
 interface EmailListProps {
   messages: EmailMessage[]
   loading: boolean
@@ -66,8 +76,6 @@ interface EmailListProps {
   retrying?: boolean
   activeFolder: string
   selectedEmailId: string | null
-  searchQuery: string
-  onSearchChange: (q: string) => void
   onRefresh: () => void
   onSelectEmail: (msg: EmailMessage) => void
   onPrefetchEmail?: (msg: EmailMessage) => void
@@ -99,8 +107,8 @@ interface EmailListProps {
   pageSize?: number
   page?: number
   onPageChange?: (page: number) => void
-  activeCategory?: 'primary' | 'promotions' | 'social' | 'updates'
-  onCategoryChange?: (category: 'primary' | 'promotions' | 'social' | 'updates') => void
+  activeCategory: 'primary' | 'promotions' | 'social' | 'updates'
+  onCategoryChange: (category: 'primary' | 'promotions' | 'social' | 'updates') => void
 }
 
 export const EmailList: React.FC<EmailListProps> = ({
@@ -111,8 +119,6 @@ export const EmailList: React.FC<EmailListProps> = ({
   activeFolder,
   accountEmail,
   selectedEmailId,
-  searchQuery,
-  onSearchChange,
   onRefresh,
   onSelectEmail,
   onPrefetchEmail,
@@ -143,13 +149,11 @@ export const EmailList: React.FC<EmailListProps> = ({
   pageSize = EMAIL_PAGE_SIZE,
   page = 0,
   onPageChange,
-  activeCategory: propActiveCategory,
+  activeCategory,
   onCategoryChange
 }) => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [unreadOnly, setUnreadOnly] = useState(false)
-  const [internalCategory, setInternalCategory] = useState<'primary' | 'promotions' | 'social' | 'updates'>('primary')
-  const activeCategory = propActiveCategory ?? internalCategory
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; msg: EmailMessage } | null>(null)
   const [moveMenu, setMoveMenu] = useState<{ x: number; y: number; msg: EmailMessage } | null>(null)
   const [manualRefresh, setManualRefresh] = useState(false)
@@ -163,11 +167,27 @@ export const EmailList: React.FC<EmailListProps> = ({
   const showingArchive = isArchiveFolder(activeFolder, activeFolderRole)
   const moveTargets = getMoveTargets(folders, activeFolder)
 
-  // Reset category and unread filter when folder changes
+  // The category is owned by the parent; only local filters/selection reset here.
   useEffect(() => {
-    setInternalCategory('primary')
     setUnreadOnly(false)
+    setSelectedIds(new Set())
   }, [activeFolder])
+
+  // A new category is a new visible set: never keep batch actions on old ids.
+  useEffect(() => {
+    setSelectedIds(new Set())
+  }, [activeCategory])
+
+  // Search (in the page header) replaces the message set server-side.
+  // Prune selected ids that are no longer present, while preserving the
+  // selection across pages and load-more appends of the same list.
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev
+      const next = pruneSelectedIds(prev, messages)
+      return next.size === prev.size ? prev : next
+    })
+  }, [messages])
 
   // The refresh icon spins only for a manual click; background loads stay static.
   useEffect(() => {
@@ -345,6 +365,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                 type="button"
                 onClick={() => {
                   setUnreadOnly(!unreadOnly)
+                  setSelectedIds(new Set())
                   goToPage(0)
                 }}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
@@ -421,8 +442,8 @@ export const EmailList: React.FC<EmailListProps> = ({
                 key={id}
                 type="button"
                 onClick={() => {
-                  setInternalCategory(id)
-                  onCategoryChange?.(id)
+                  setSelectedIds(new Set())
+                  onCategoryChange(id)
                   goToPage(0)
                 }}
                 title={info.description}
