@@ -47,4 +47,20 @@ describe('fetchUnreadWidgetEmails', () => {
     ;(emailApi.listEmails as any).mockResolvedValue({ ok: false })
     await expect(fetchUnreadWidgetEmails('acc_1', 'INBOX', 5)).rejects.toThrow()
   })
+
+  it('uses localized sender and subject fallbacks for missing fields', async () => {
+    ;(emailApi.listEmails as any).mockResolvedValue({
+      ok: true,
+      total: 1,
+      messages: [{ id: '1', from: null, subject: null, snippet: '' }]
+    })
+
+    const result = await fetchUnreadWidgetEmails('acc_1', 'INBOX', 5, {
+      sender: 'Desconhecido',
+      subject: '(Sem assunto)'
+    })
+
+    expect(result.rows[0].from).toBe('Desconhecido')
+    expect(result.rows[0].subject).toBe('(Sem assunto)')
+  })
 })

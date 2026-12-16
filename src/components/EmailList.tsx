@@ -457,7 +457,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                 <span className="truncate">{info.label}</span>
                 {unread > 0 && id !== 'primary' && (
                   <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 ${badge.badgeBg} ${badge.badgeText}`}>
-                    {unread} {unread === 1 ? (locale.startsWith('pt') ? 'novo' : 'new') : (locale.startsWith('pt') ? 'novos' : 'new')}
+                    {unread} {t(unread === 1 ? 'list.newCount.one' : 'list.newCount.many')}
                   </span>
                 )}
                 {isActive && (

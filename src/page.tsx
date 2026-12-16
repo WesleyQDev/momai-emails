@@ -31,7 +31,7 @@ import { EmailList } from './components/EmailList'
 import { EmailReader } from './components/EmailReader'
 import { EmailComposer } from './components/EmailComposer'
 import { EmailSettings } from './components/EmailSettings'
-import { PROVIDERS, detectProviderFromEmail } from './services/providers'
+import { PROVIDERS, detectProviderFromEmail, getLocalizedProvider, type ProviderId } from './services/providers'
 import { evaluateFolderLoad } from './services/folder-load'
 import { nextAutoRetryDelay } from './services/auto-retry'
 import {
@@ -47,7 +47,7 @@ import { useMessageActions } from './hooks/useMessageActions'
 export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsActive = true }) => {
   const isActive = useExtensionVisibility(propIsActive, 'momai-emails')
   const [, startTransition] = useTransition()
-  const { t } = useExtensionLocale()
+  const { locale, t } = useExtensionLocale()
 
   // In-memory SWR caches & request tracking (bounded so long sessions stay small)
   const folderCacheRef = useRef(new LruMap<string, EmailMessage[]>(MAX_FOLDER_CACHE_ENTRIES))
@@ -1277,8 +1277,8 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
               (() => {
                 const acc = accounts.find((a) => a.id === activeAccountId)
                 if (!acc) return ''
-                const pid = (acc.provider as keyof typeof PROVIDERS) || detectProviderFromEmail(acc.email)
-                return (PROVIDERS[pid] || PROVIDERS.custom).name
+                const pid: ProviderId = (acc.provider as ProviderId) || detectProviderFromEmail(acc.email)
+                return getLocalizedProvider(pid in PROVIDERS ? pid : 'custom', locale).name
               })()
             }
             unreadCount={getFolderDisplayUnread(

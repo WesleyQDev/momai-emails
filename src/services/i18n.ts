@@ -4,7 +4,7 @@
 // stored in localStorage, so the UI keeps working even if the SDK surface
 // does not expose the i18n module yet.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import ptBRDict from '../locales/pt-BR.json'
 import enUSDict from '../locales/en-US.json'
 import esDict from '../locales/es.json'
@@ -77,7 +77,12 @@ export function getExtensionLocale(): ExtensionLocale {
 
 export function translate(locale: ExtensionLocale, key: string, vars?: Record<string, string | number>): string {
   const dict = DICTIONARIES[locale] ?? DICTIONARIES[DEFAULT_LOCALE]
-  let text = dict[key] ?? DICTIONARIES[DEFAULT_LOCALE][key] ?? key
+  let text = dict[key]
+  if (typeof text !== 'string') {
+    warnMissingKey(locale, key)
+    const fallback = DICTIONARIES[DEFAULT_LOCALE][key]
+    text = typeof fallback === 'string' ? fallback : key
+  }
   if (vars) {
     for (const [varKey, varValue] of Object.entries(vars)) {
       text = text.replaceAll(`{${varKey}}`, String(varValue))
@@ -86,44 +91,137 @@ export function translate(locale: ExtensionLocale, key: string, vars?: Record<st
   return text
 }
 
-export function useExtensionLocale(): { locale: ExtensionLocale; t: (key: string, vars?: Record<string, string | number>) => string } {
-  const [locale, setLocale] = useState<ExtensionLocale>(() => getExtensionLocale())
+// Missing keys are reported once per locale/key in development. Production
+// bundles keep the original key as a safe fallback without throwing.
+const warnedMissingKeys = new Set<string>()
 
-  useEffect(() => {
-    const cleanups: Array<() => void> = []
+function isDevMode(): boolean {
+  try {
+    const meta = import.meta as ImportMeta & { env?: { DEV?: boolean } }
+    if (meta.env && typeof meta.env.DEV === 'boolean') return meta.env.DEV
+  } catch {
+    // Ignore environments without import.meta.env (plain browser bundles).
+  }
+  const nodeEnv = (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process?.env?.NODE_ENV
+  if (typeof nodeEnv === 'string') return nodeEnv !== 'production'
+  return false
+}
+
+function warnMissingKey(locale: ExtensionLocale, key: string): void {
+  const signature = `${locale}:${key}`
+  if (warnedMissingKeys.has(signature)) return
+  warnedMissingKeys.add(signature)
+  if (!isDevMode()) return
+  try {
+    console.warn(`[momai-emails] Missing translation key "${key}" for locale "${locale}"`)
+  } catch {
+    // Never let diagnostics break rendering.
+  }
+}
+
+// Single external store shared by every component using useExtensionLocale.
+// The host/SDK/window listeners are attached only while at least one component
+// is subscribed, instead of one set per hook instance.
+type LocaleListener = () => void
+
+const localeListeners = new Set<LocaleListener>()
+let cachedLocale: ExtensionLocale | null = null
+let hostListenersAttached = false
+let hostCleanups: Array<() => void> = []
+
+function readSdkInstance(): any {
+  try {
+    return (globalThis as any)?.MomAISDK ?? readSdk()
+  } catch {
+    return null
+  }
+}
+
+function notifyLocaleListeners(): void {
+  for (const listener of Array.from(localeListeners)) {
     try {
-      const sdk = (globalThis as any)?.MomAISDK ?? readSdk()
-      if (sdk?.i18n?.onLocaleChange) {
-        cleanups.push(sdk.i18n.onLocaleChange((next: string) => setLocale(normalizeLocale(next))))
-      }
+      listener()
     } catch {
-      // SDK locale subscription is optional.
+      // A broken subscriber must not prevent the others from updating.
     }
-    if (typeof window === 'undefined') return () => {}
-    const handleCustom = (event: Event) => {
-      const detail = (event as CustomEvent<{ locale?: string }>).detail
-      setLocale(normalizeLocale(detail?.locale ?? (window as any).__MOMAI_LOCALE__))
-    }
-    const handleStorage = (event: StorageEvent) => {
-      if (event.key === 'momai_locale') setLocale(normalizeLocale(event.newValue))
-    }
-    window.addEventListener('momai:locale-changed', handleCustom)
-    window.addEventListener('storage', handleStorage)
-    cleanups.push(() => {
-      window.removeEventListener('momai:locale-changed', handleCustom)
-      window.removeEventListener('storage', handleStorage)
-    })
-    return () => {
-      for (const cleanup of cleanups) {
-        try {
-          cleanup()
-        } catch {
-          // Ignore cleanup errors.
-        }
-      }
-    }
-  }, [])
+  }
+}
 
+function setCachedLocale(nextValue: string | null | undefined): void {
+  const next = normalizeLocale(nextValue ?? getExtensionLocale())
+  if (cachedLocale === next) return
+  cachedLocale = next
+  notifyLocaleListeners()
+}
+
+function attachHostLocaleListeners(): void {
+  if (hostListenersAttached) return
+  hostListenersAttached = true
+  cachedLocale = getExtensionLocale()
+
+  try {
+    const sdk = readSdkInstance()
+    if (sdk?.i18n?.onLocaleChange) {
+      const off = sdk.i18n.onLocaleChange((next: string) => setCachedLocale(next))
+      if (typeof off === 'function') hostCleanups.push(() => off())
+    }
+  } catch {
+    // SDK locale subscription is optional.
+  }
+
+  if (typeof window === 'undefined') return
+  const handleCustom = (event: Event) => {
+    const detail = (event as CustomEvent<{ locale?: string }>).detail
+    setCachedLocale(detail?.locale ?? (window as any).__MOMAI_LOCALE__ ?? getExtensionLocale())
+  }
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === 'momai_locale') setCachedLocale(event.newValue ?? getExtensionLocale())
+  }
+  window.addEventListener('momai:locale-changed', handleCustom)
+  window.addEventListener('storage', handleStorage)
+  hostCleanups.push(() => {
+    window.removeEventListener('momai:locale-changed', handleCustom)
+    window.removeEventListener('storage', handleStorage)
+  })
+}
+
+function detachHostLocaleListeners(): void {
+  if (!hostListenersAttached) return
+  hostListenersAttached = false
+  const cleanups = hostCleanups
+  hostCleanups = []
+  for (const cleanup of cleanups) {
+    try {
+      cleanup()
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+}
+
+function subscribeLocale(listener: LocaleListener): () => void {
+  const wasEmpty = localeListeners.size === 0
+  localeListeners.add(listener)
+  if (wasEmpty) {
+    attachHostLocaleListeners()
+  }
+  return () => {
+    localeListeners.delete(listener)
+    if (localeListeners.size === 0) {
+      detachHostLocaleListeners()
+    }
+  }
+}
+
+function getLocaleSnapshot(): ExtensionLocale {
+  if (!hostListenersAttached || cachedLocale === null) {
+    cachedLocale = getExtensionLocale()
+  }
+  return cachedLocale
+}
+
+export function useExtensionLocale(): { locale: ExtensionLocale; t: (key: string, vars?: Record<string, string | number>) => string } {
+  const locale = useSyncExternalStore(subscribeLocale, getLocaleSnapshot, getLocaleSnapshot)
   const t = useCallback((key: string, vars?: Record<string, string | number>) => translate(locale, key, vars), [locale])
   return { locale, t }
 }
@@ -132,19 +230,29 @@ const FOLDER_KEY_BY_NAME: Record<string, string> = {
   inbox: 'folders.inbox',
   'all mail': 'folders.all',
   all: 'folders.all',
+  'todos os e-mails': 'folders.all',
   drafts: 'folders.drafts',
   draft: 'folders.drafts',
+  rascunhos: 'folders.drafts',
   important: 'folders.important',
+  importantes: 'folders.important',
   'sent mail': 'folders.sent',
   sent: 'folders.sent',
   'sent messages': 'folders.sent',
+  enviados: 'folders.sent',
+  'itens enviados': 'folders.sent',
   spam: 'folders.spam',
   junk: 'folders.spam',
+  'lixo eletrônico': 'folders.spam',
   starred: 'folders.starred',
+  'com estrela': 'folders.starred',
   trash: 'folders.trash',
   bin: 'folders.trash',
   'deleted items': 'folders.trash',
-  archive: 'folders.archive'
+  'itens excluídos': 'folders.trash',
+  lixeira: 'folders.trash',
+  archive: 'folders.archive',
+  arquivo: 'folders.archive'
 }
 
 const FOLDER_KEY_BY_ROLE: Record<string, string> = {
@@ -161,62 +269,22 @@ const FOLDER_KEY_BY_ROLE: Record<string, string> = {
   archive: 'folders.archive'
 }
 
-export const FOLDER_TRANSLATIONS: Record<string, string> = {
-  inbox: 'Caixa de Entrada',
-  'all mail': 'Todos os E-mails',
-  all: 'Todos os E-mails',
-  'todos os e-mails': 'Todos os E-mails',
-  drafts: 'Rascunhos',
-  draft: 'Rascunhos',
-  rascunhos: 'Rascunhos',
-  important: 'Importantes',
-  importantes: 'Importantes',
-  'sent mail': 'Enviados',
-  sent: 'Enviados',
-  'sent messages': 'Enviados',
-  enviados: 'Enviados',
-  'itens enviados': 'Enviados',
-  spam: 'Spam',
-  junk: 'Spam',
-  'lixo eletrônico': 'Spam',
-  starred: 'Com Estrela',
-  'com estrela': 'Com Estrela',
-  trash: 'Lixeira',
-  bin: 'Lixeira',
-  'deleted items': 'Lixeira',
-  'itens excluídos': 'Lixeira',
-  lixeira: 'Lixeira',
-  archive: 'Arquivo',
-  arquivo: 'Arquivo'
-}
-
-export const CATEGORY_TRANSLATIONS: Record<string, { label: string; description: string }> = {
-  primary: {
-    label: 'Principal',
-    description: 'Conversas pessoais e e-mails diretos'
-  },
-  promotions: {
-    label: 'Promoções',
-    description: 'Ofertas, novidades e e-mails de marketing'
-  },
-  social: {
-    label: 'Social',
-    description: 'Mensagens de redes sociais e mídias'
-  },
-  updates: {
-    label: 'Atualizações',
-    description: 'Notificações, confirmações e recibos'
-  }
+function lookupTranslation(locale: ExtensionLocale, key: string): string | undefined {
+  const dict = DICTIONARIES[locale]
+  const direct = dict?.[key]
+  if (typeof direct === 'string') return direct
+  const fallback = DICTIONARIES[DEFAULT_LOCALE][key]
+  return typeof fallback === 'string' ? fallback : undefined
 }
 
 export function getCategoryInfo(id: string, locale: ExtensionLocale = DEFAULT_LOCALE): { label: string; description: string } {
   const normalized = (id || '').toLowerCase()
-  const label = translate(locale, `categories.${normalized}.label`)
-  const description = translate(locale, `categories.${normalized}.description`)
-  if (!label.startsWith('categories.') && !description.startsWith('categories.')) {
-    return { label, description }
+  const label = lookupTranslation(locale, `categories.${normalized}.label`)
+  const description = lookupTranslation(locale, `categories.${normalized}.description`)
+  if (label !== undefined || description !== undefined) {
+    return { label: label ?? id, description: description ?? '' }
   }
-  return CATEGORY_TRANSLATIONS[normalized] ?? { label: id, description: '' }
+  return { label: id, description: '' }
 }
 
 /**
@@ -227,9 +295,6 @@ export function formatFolderName(name: string, role?: string, locale: ExtensionL
   const cleanName = name.replace(/^\[Gmail\]\/?/i, '').trim()
   const lower = cleanName.toLowerCase()
 
-  if (locale === DEFAULT_LOCALE && FOLDER_TRANSLATIONS[lower]) {
-    return FOLDER_TRANSLATIONS[lower]
-  }
   const keyByName = FOLDER_KEY_BY_NAME[lower]
   if (keyByName) return translate(locale, keyByName)
 

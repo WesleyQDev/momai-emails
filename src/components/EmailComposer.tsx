@@ -240,19 +240,18 @@ function extractNodeTextWithLineBreaks(node: Node): string {
   return text
 }
 
-const DEFAULT_EMAIL_PHRASES = [
-  'Olá, tudo bem?',
-  'Bom dia, tudo bem?',
-  'Boa tarde, tudo bem?',
-  'Seguem em anexo os documentos solicitados.',
-  'Seguem os arquivos para conferência.',
-  'Fico no aguardo do seu retorno.',
-  'Fico à disposição para qualquer dúvida.',
-  'Muito obrigado pela atenção e pelo retorno.',
-  'Atenciosamente,',
-  'Qualquer dúvida estou à disposição.',
-  'Não está com auto complete'
-]
+const BODY_SEED_KEYS = [
+  'composer.seed.greeting',
+  'composer.seed.morning',
+  'composer.seed.afternoon',
+  'composer.seed.attachedDocuments',
+  'composer.seed.attachedFiles',
+  'composer.seed.awaitingReply',
+  'composer.seed.availableQuestions',
+  'composer.seed.thanks',
+  'composer.seed.regards',
+  'composer.seed.anyQuestions'
+] as const
 
 export const EmailComposer: React.FC<EmailComposerProps> = ({
   isOpen,
@@ -263,6 +262,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   onSend,
   onSaveDraft
 }) => {
+  const { t } = useExtensionLocale()
   const [selectedAccountId, setSelectedAccountId] = useState<string>('')
   const [to, setTo] = useState('')
   const [cc, setCc] = useState('')
@@ -290,14 +290,14 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
     try {
       let entries = bodyHistoryStore.load()
       if (!entries || entries.length === 0) {
-        DEFAULT_EMAIL_PHRASES.forEach((p) => bodyHistoryStore.save(p))
+        BODY_SEED_KEYS.forEach((key) => bodyHistoryStore.save(t(key)))
         entries = bodyHistoryStore.load()
       }
       bodyHistoryRef.current = Array.isArray(entries) ? entries : []
     } catch {
       bodyHistoryRef.current = []
     }
-  }, [bodyHistoryStore])
+  }, [bodyHistoryStore, t])
 
   const updateBodySuggestion = useCallback(() => {
     try {
@@ -409,7 +409,6 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   // Autocomplete state
   const [recentRecipients, setRecentRecipients] = useState<RecipientItem[]>([])
   const [showToAutofill, setShowToAutofill] = useState(false)
-  const { t } = useExtensionLocale()
   const toInputRef = useRef<HTMLInputElement>(null)
   const toAutofillRef = useRef<HTMLDivElement>(null)
 
@@ -704,7 +703,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
           if (!errorMessage) errorMessage = t('composer.errors.invalidAttachmentUrl')
           continue
         }
-        let filename = 'imagem_anexa.png'
+        let filename = t('composer.attachment.imageFilename')
         try {
           const urlObj = new URL(cleanUrl)
           const pathname = urlObj.pathname
@@ -1578,7 +1577,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                   onClick={() => setShowCc(true)}
                   className="hover:text-text hover:underline"
                 >
-                  Cc
+                  {t('composer.cc')}
                 </button>
               )}
               {!showBcc && (
@@ -1587,7 +1586,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                   onClick={() => setShowBcc(true)}
                   className="hover:text-text hover:underline ml-1"
                 >
-                  Cco
+                  {t('composer.bcc')}
                 </button>
               )}
             </div>

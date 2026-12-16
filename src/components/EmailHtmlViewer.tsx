@@ -3,6 +3,7 @@
 
 import React, { useEffect, useRef, useState, useMemo } from 'react'
 import { sanitizeEmailHtml } from '../services/sanitize-html'
+import { useExtensionLocale } from '../services/i18n'
 
 export const EMAIL_SHELL_MAX_WIDTH_PX = 640
 export const EMAIL_HEIGHT_PADDING_PX = 20
@@ -260,6 +261,7 @@ export const resolveSafeExternalHref = (
 }
 
 export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, className = '', canvas: canvasOverride }) => {
+  const { t } = useExtensionLocale()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const probeRef = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState<number>(EMAIL_HEIGHT_FALLBACK_PX)
@@ -647,7 +649,7 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
         ref={iframeRef}
         srcDoc={fullDocument}
         sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-        title="Email content"
+        title={t('reader.emailContentTitle')}
         className="w-full max-w-full border-0 block"
         style={{
           height: `${height}px`,
