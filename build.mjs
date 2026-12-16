@@ -6,6 +6,13 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const manifest = JSON.parse(readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'))
 
+// Production by default: the canonical packager runs plain `node build.mjs`
+// (no NODE_ENV), so shipped bundles must come out minified and without
+// sourcemaps. Dev output (unminified + sourcemaps) is explicit: pass --dev,
+// or use --watch, which always implies dev.
+const isWatch = process.argv.includes('--watch')
+const isDev = isWatch || process.argv.includes('--dev') || process.env.NODE_ENV === 'development'
+
 const entries = []
 if (manifest.ui?.page && existsSync(path.join(__dirname, 'src/page.tsx'))) {
   entries.push({ in: 'src/page.tsx', out: 'page' })
@@ -30,11 +37,48 @@ if (Array.isArray(manifest.ui?.widgets)) {
 }
 
 if (entries.length === 0) {
-  console.log('[momai-emails:build] No UI entries in manifest. Nothing to do.')
-  process.exit(0)
+  console.error(
+    '[momai-emails:build] Erro: nenhuma entrada de UI encontrada no manifesto ' +
+      '(ui.page/ui.share/ui.widgets com arquivo em src/). Verifique manifest.json e a estrutura ' +
+      'src/; build abortado em vez de produzir um dist/ vazio.'
+  )
+  process.exit(1)
 }
 
 mkdirSync(path.join(__dirname, 'dist'), { recursive: true })
+
+// Copy runtime scripts to dist/scripts. The packaged layout excludes the
+// root scripts/ folder, so the .ps1 helpers must ship from dist/scripts/;
+// resolveRuntimeScript in email-client.ts looks in both places. Runs on
+// every (re)build via the plugin below, including in watch mode.
+function copyRuntimeScripts() {
+  const scriptsSrc = path.join(__dirname, 'scripts')
+  const scriptsDist = path.join(__dirname, 'dist', 'scripts')
+  if (!existsSync(scriptsSrc)) {
+    console.warn('[momai-emails:build] scripts/ não encontrado; nenhum .ps1 copiado para dist/scripts')
+    return
+  }
+  mkdirSync(scriptsDist, { recursive: true })
+  for (const f of readdirSync(scriptsSrc)) {
+    if (f.endsWith('.ps1')) {
+      copyFileSync(path.join(scriptsSrc, f), path.join(scriptsDist, f))
+    }
+  }
+  console.log('[momai-emails:build] Runtime scripts copied to dist/scripts')
+}
+
+const copyRuntimeScriptsPlugin = {
+  name: 'copy-runtime-scripts',
+  setup(buildCtx) {
+    buildCtx.onEnd(() => {
+      try {
+        copyRuntimeScripts()
+      } catch (err) {
+        console.error('[momai-emails:build] Falha ao copiar scripts de runtime para dist/scripts:', err)
+      }
+    })
+  }
+}
 
 const makeHostGlobalsPlugin = {
   name: 'make-host-globals',
@@ -57,13 +101,23 @@ const makeHostGlobalsPlugin = {
   }
 }
 
-// Locate MomAI renderer source
-let momaiSrcDir = path.resolve(__dirname, '../../../../src/renderer/src')
-if (!existsSync(momaiSrcDir)) {
-  momaiSrcDir = path.resolve(__dirname, '../momai/apps/momai/src/renderer/src')
-}
-if (!existsSync(momaiSrcDir)) {
-  momaiSrcDir = path.resolve(__dirname, '../../momai/apps/momai/src/renderer/src')
+// Locate MomAI renderer source (aliases momai:* below point into the host
+// checkout). Fail loudly with the tried paths instead of emitting esbuild
+// "could not resolve" errors deep in the bundle graph.
+const momaiSrcCandidates = [
+  path.resolve(__dirname, '../../../../src/renderer/src'),
+  path.resolve(__dirname, '../momai/apps/momai/src/renderer/src'),
+  path.resolve(__dirname, '../../momai/apps/momai/src/renderer/src')
+]
+const momaiSrcDir = momaiSrcCandidates.find((candidate) => existsSync(candidate))
+if (!momaiSrcDir) {
+  console.error(
+    '[momai-emails:build] Erro: checkout do MomAI não encontrado (src/renderer/src). ' +
+      'Os aliases momai:* dependem dele. Caminhos verificados:\n' +
+      momaiSrcCandidates.map((candidate) => ` - ${candidate}`).join('\n') +
+      '\nClone o MomAI como vizinho desta extensão (layout do workspace) e tente novamente.'
+  )
+  process.exit(1)
 }
 
 /** @type {import('esbuild').BuildOptions} */
@@ -75,8 +129,8 @@ const options = {
   jsxImportSource: 'react',
   target: 'es2022',
   platform: 'browser',
-  minify: process.env.NODE_ENV === 'production',
-  sourcemap: true,
+  minify: !isDev,
+  sourcemap: isDev,
   outdir: 'dist',
   logLevel: 'info',
   loader: {
@@ -85,7 +139,7 @@ const options = {
     '.svg': 'dataurl'
   },
   nodePaths: [path.join(__dirname, 'node_modules')],
-  plugins: [makeHostGlobalsPlugin],
+  plugins: [makeHostGlobalsPlugin, copyRuntimeScriptsPlugin],
   alias: {
     'momai:registry': path.resolve(momaiSrcDir, 'components/chat/SkillResponseRegistry.ts'),
     'momai:events': path.resolve(momaiSrcDir, 'hooks/useExtensionEvents.ts'),
@@ -94,25 +148,14 @@ const options = {
   }
 }
 
-if (process.argv.includes('--watch')) {
+if (isWatch) {
   const ctx = await context(options)
+  // Make sure dist/scripts exists from the start; the plugin re-copies on
+  // every rebuild afterwards.
+  copyRuntimeScripts()
   await ctx.watch()
   console.log('[momai-emails:build] Watching for changes...')
 } else {
   await build(options)
   console.log('[momai-emails:build] Built →', entries.map((e) => e.out + '.js').join(', '))
-
-  // Copy runtime scripts to dist/scripts
-  const scriptsSrc = path.join(__dirname, 'scripts')
-  const scriptsDist = path.join(__dirname, 'dist', 'scripts')
-  if (existsSync(scriptsSrc)) {
-    mkdirSync(scriptsDist, { recursive: true })
-    const files = (await import('node:fs')).readdirSync(scriptsSrc)
-    for (const f of files) {
-      if (f.endsWith('.ps1')) {
-        copyFileSync(path.join(scriptsSrc, f), path.join(scriptsDist, f))
-      }
-    }
-    console.log('[momai-emails:build] Runtime scripts copied to dist/scripts')
-  }
 }

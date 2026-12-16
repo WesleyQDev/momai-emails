@@ -1219,13 +1219,42 @@ async function readMailboxPage(
 }
 
 /**
+ * Resolves a bundled PowerShell helper shipped with the extension.
+ *
+ * The packaged layout differs from the dev checkout: the canonical packager
+ * excludes the root `scripts/` folder and ships the `.ps1` files under
+ * `dist/scripts/` (copied by build.mjs), while in dev the worker runs from
+ * the source tree where `scripts/` sits at the root. Try, for each base
+ * directory, both layouts. `baseDirs` is injectable for tests.
+ */
+function findRuntimeScript(
+  scriptName: string,
+  baseDirs: string[] = [__dirname, path.join(__dirname, '..'), process.cwd()]
+): string | null {
+  const name = String(scriptName || '')
+  // Helper names are internal constants; accept a single file name only.
+  if (!name || name !== path.basename(name) || name === '.' || name === '..') return null
+  for (const base of baseDirs) {
+    if (!base) continue
+    const candidates = [path.join(base, 'scripts', name), path.join(base, 'dist', 'scripts', name)]
+    const found = candidates.find((p) => fs.existsSync(p))
+    if (found) return found
+  }
+  return null
+}
+
+/**
  * Generates a real PNG thumbnail of the first page/sheet of a document (PDF, DOCX, XLSX, etc.)
- * using native Windows WinRT and Office headless automation.
+ * using native Windows WinRT and Office headless automation. Requires Windows:
+ * PDFs render through the WinRT PDF API and Office files through Word/Excel
+ * COM automation (see scripts/render-*.ps1); on other platforms there is no
+ * renderer, so this fails soft with `null` instead of spawning powershell.exe.
  * Concurrent requests for the same file share one render (single-flight).
  */
 const documentThumbnailJobs = new Map<string, Promise<string | null>>()
 
 async function generateDocumentThumbnail(docPath: string, width = DOCUMENT_THUMBNAIL_WIDTH): Promise<string | null> {
+  if (process.platform !== 'win32') return null
   const jobKey = `${docPath}:${width}`
   const inflight = documentThumbnailJobs.get(jobKey)
   if (inflight) return inflight
@@ -1273,15 +1302,7 @@ async function renderDocumentThumbnail(docPath: string, width: number): Promise<
   if (!isPdf && !isOffice) return null
 
   const scriptName = isPdf ? 'render-pdf-thumb.ps1' : 'render-office-thumb.ps1'
-  const scriptCandidates = [
-    path.join(__dirname, 'scripts', scriptName),
-    path.join(__dirname, 'dist', 'scripts', scriptName),
-    path.join(__dirname, '..', 'scripts', scriptName),
-    path.join(__dirname, '..', 'dist', 'scripts', scriptName),
-    path.join(process.cwd(), 'scripts', scriptName),
-    path.join(process.cwd(), 'dist', 'scripts', scriptName)
-  ]
-  const scriptPath = scriptCandidates.find((p) => fs.existsSync(p))
+  const scriptPath = findRuntimeScript(scriptName)
   if (!scriptPath) {
     console.warn(`[momai-emails] ${scriptName} não encontrado`)
     return null
@@ -1364,6 +1385,7 @@ const generatePdfThumbnail = generateDocumentThumbnail
  * the <file>.thumb.png left behind by this warm-up.
  */
 function warmDocumentThumbnail(filePath: string): void {
+  if (process.platform !== 'win32') return
   generateDocumentThumbnail(filePath, DOCUMENT_THUMBNAIL_WIDTH).catch(() => {})
 }
 
@@ -2199,10 +2221,10 @@ function saveAttachmentWithDialog(sourceFilePath: string, suggestedName?: string
       return resolve({ ok: false, error: 'Arquivo fonte não encontrado no disco local.' })
     }
 
-    const scriptPath = path.join(__dirname, 'scripts', 'save-attachment-dialog.ps1')
+    const scriptPath = findRuntimeScript('save-attachment-dialog.ps1')
     const fileName = suggestedName ? path.basename(suggestedName) : path.basename(normalized)
 
-    if (process.platform === 'win32' && fs.existsSync(scriptPath)) {
+    if (process.platform === 'win32' && scriptPath) {
       const args = [
         '-NoProfile',
         '-ExecutionPolicy',
@@ -2301,6 +2323,7 @@ module.exports = {
   getUnreadWindowStart,
   countUnreadInWindowInFolder,
   withTimeout,
+  findRuntimeScript,
   acquireMailboxLock,
   isMissingMailboxError,
   isRetryableFolderReadError,
