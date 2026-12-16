@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import * as crypto from 'node:crypto'
 import * as path from 'node:path'
-import { getMessageCacheDir, setAttachmentsBaseDir } from '../email-client'
+const { getMessageCacheDir, setAttachmentsBaseDir } = require('../email-client.ts')
 
 function segment(value: string): string {
   const readable = value.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 48) || 'x'

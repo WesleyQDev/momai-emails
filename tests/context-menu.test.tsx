@@ -3,6 +3,43 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, it, expect, vi } from 'vitest'
 import ContextMenu, { ContextMenuOption } from '../src/components/ContextMenu'
 
+// The extension now consumes the public SDK export instead of a monorepo
+// relative source import. Provide a minimal test double that preserves the
+// menu semantics asserted below (labels, shortcuts, dividers and submenus).
+vi.mock('momai:sdk', async () => {
+  const React = await import('react')
+  interface MockOption {
+    id?: string
+    label?: string
+    shortcut?: string
+    divider?: boolean
+    children?: MockOption[]
+  }
+  const ContextMenu = ({ items }: { items: MockOption[] }) =>
+    React.createElement(
+      'div',
+      { role: 'menu' },
+      items.map((item, index) => {
+        if (item.divider) {
+          return React.createElement('div', {
+            key: `divider-${index}`,
+            className: 'my-1 border-t border-border/60'
+          })
+        }
+        return React.createElement(
+          'div',
+          { key: item.id || index },
+          React.createElement('span', null, item.label),
+          item.shortcut ? React.createElement('span', null, item.shortcut) : null,
+          item.children?.map((child, childIndex) =>
+            React.createElement('span', { key: `${item.id || index}-${childIndex}` }, child.label)
+          )
+        )
+      })
+    )
+  return { ContextMenu }
+})
+
 describe('ContextMenu component', () => {
   it('renders all menu options including icons and dividers', () => {
     const items: ContextMenuOption[] = [

@@ -2,6 +2,7 @@
 // Sandboxed, CSS-isolated iframe renderer for HTML emails with full responsiveness, auto-height, and external link handling
 
 import React, { useEffect, useRef, useState, useMemo } from 'react'
+import sdk from 'momai:sdk'
 import { sanitizeEmailHtml } from '../services/sanitize-html'
 import { useExtensionLocale } from '../services/i18n'
 
@@ -547,32 +548,28 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
           const rawText = target ? (target.innerText || target.textContent || '').trim() : ''
           const copyableText = !sel && !anchorHref && !imgSrc ? rawText : ''
 
-          window.dispatchEvent(
-            new CustomEvent('momai:show-context-menu', {
-              detail: {
-                x: screenX,
-                y: screenY,
-                selectedText: sel,
-                // Only forward allowlisted resolved protocols to the host
-                // menu; unsafe schemes (javascript:, data:, file:, ...) are
-                // dropped instead of being opened from the menu.
-                anchorHref: anchor ? (resolveSafeExternalHref(anchor.href) ?? '') : '',
-                anchorText,
-                imgSrc: imgSrc ? img?.src || imgSrc : '',
-                copyableText,
-                onSelectAll: () => {
-                  try {
-                    const selection = doc.getSelection()
-                    if (!selection) return
-                    const range = doc.createRange()
-                    range.selectNodeContents(doc.body || doc.documentElement)
-                    selection.removeAllRanges()
-                    selection.addRange(range)
-                  } catch {}
-                }
-              }
-            })
-          )
+          sdk.ui?.showContextMenu?.({
+            x: screenX,
+            y: screenY,
+            selectedText: sel,
+            // Only forward allowlisted resolved protocols to the host
+            // menu; unsafe schemes (javascript:, data:, file:, ...) are
+            // dropped instead of being opened from the menu.
+            anchorHref: anchor ? (resolveSafeExternalHref(anchor.href) ?? '') : '',
+            anchorText,
+            imgSrc: imgSrc ? img?.src || imgSrc : '',
+            copyableText,
+            onSelectAll: () => {
+              try {
+                const selection = doc.getSelection()
+                if (!selection) return
+                const range = doc.createRange()
+                range.selectNodeContents(doc.body || doc.documentElement)
+                selection.removeAllRanges()
+                selection.addRange(range)
+              } catch {}
+            }
+          })
         }
 
         // Notify parent window on click inside iframe so active outside menus/popovers close

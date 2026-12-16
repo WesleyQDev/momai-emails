@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getUnreadWindowStart, countUnreadInWindowInFolder } from '../email-client'
+const { getUnreadWindowStart, countUnreadInWindowInFolder } = require('../email-client.ts')
 
 describe('email-client last-48h folder counts', () => {
   it('starts the window about 48 hours ago by default', () => {

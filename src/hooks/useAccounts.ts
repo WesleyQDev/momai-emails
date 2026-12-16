@@ -55,7 +55,7 @@ export function useAccounts(): UseAccountsResult {
     let settled = false
     try {
       const res = await emailApi.listAccounts()
-      if (res && Array.isArray(res.accounts)) {
+      if (res.ok && Array.isArray(res.accounts)) {
         const cached = emailStorageCache.getAccounts()
         const known = cached && cached.length > 0 ? cached : accountsRef.current
         if (!shouldAcceptAccountsResponse(res.accounts, known, opts?.allowEmpty)) {

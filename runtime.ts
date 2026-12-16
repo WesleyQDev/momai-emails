@@ -11,7 +11,7 @@ const fs = require('node:fs')
 const IS_TEST_ENV = process.env.VITEST !== undefined
 
 // ---------- Locale helpers (inline, no external deps) ----------
-const _WORKER_LOCALE = (() => {
+const _WORKER_LOCALE: 'pt-BR' | 'en-US' | 'es' | 'de' | 'fr' | 'it' = (() => {
   const raw = (process.env.MOMAI_LOCALE || '').trim().toLowerCase()
   if (raw.startsWith('en')) return 'en-US'
   if (raw.startsWith('es')) return 'es'
@@ -108,8 +108,11 @@ const _WORKER_STRINGS = {
   }
 }
 
-function _wtr(key) {
-  return (_WORKER_STRINGS[_WORKER_LOCALE] || _WORKER_STRINGS['pt-BR'])[key] || key
+type WorkerStringKey = keyof (typeof _WORKER_STRINGS)['pt-BR']
+
+function _wtr(key: WorkerStringKey): string {
+  const dictionary: Partial<Record<WorkerStringKey, string>> = _WORKER_STRINGS[_WORKER_LOCALE] || _WORKER_STRINGS['pt-BR']
+  return dictionary[key] || key
 }
 
 function safeSend(msg: any) {

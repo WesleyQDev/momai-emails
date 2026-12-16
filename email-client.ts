@@ -2752,7 +2752,7 @@ async function fetchFullMessage(
         }
       } else if (fs.existsSync(filePath)) {
         localPath = filePath
-        warmDocumentThumbnail(localPath)
+        warmDocumentThumbnail(filePath)
       }
 
       attachments.push({

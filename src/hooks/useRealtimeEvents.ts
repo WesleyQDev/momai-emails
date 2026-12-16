@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useRef } from 'react'
 import sdk from 'momai:sdk'
-import { useExtensionEvents } from 'momai:events'
+import { useExtensionEvents, type ExtensionEvent } from 'momai:events'
 import { emailStorageCache } from '../services/cache'
 import { classifyEmailCategory, shouldNotifyForCategory } from '../services/email-categories'
 import { isInboxFolder, resolveInboxPath } from '../services/folders'
@@ -50,13 +50,13 @@ export function useRealtimeEvents({
   setFolders
 }: UseRealtimeEventsParams): void {
   // Deduplicação rigorosa para evitar notificações ou logs repetidos
-  const notifiedEmailsRef = useRef<Set<string>>(new Set())
+  const notifiedEmailsRef = useRef<Set<string | number>>(new Set())
   const burstReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Latest-render handler: host subscriptions must always run the current
   // closure even if the host keeps the first callback reference.
-  const handlerRef = useRef<(event: any) => void>(() => {})
-  handlerRef.current = (event: any) => {
+  const handlerRef = useRef<(event: ExtensionEvent) => void>(() => {})
+  handlerRef.current = (event: ExtensionEvent) => {
     if (!event || event.eventType !== 'new_email') return
     const { accountId, subject, from, messageId } = event.data || {}
 
@@ -88,7 +88,7 @@ export function useRealtimeEvents({
     // into the inbox view and then refresh inbox + folders sequentially.
     if (accountId === activeAccountId) {
       const currentSettings = settingsRef.current
-      const incoming = event.data?.email as EmailMessage | undefined
+      const incoming = event.data?.email
       if (incoming && (incoming.id || incoming.uid)) {
         const normalizedMsg: EmailMessage = {
           ...incoming,
@@ -162,7 +162,7 @@ export function useRealtimeEvents({
     }
   }
 
-  const onEvent = useCallback((event: any) => {
+  const onEvent = useCallback((event: ExtensionEvent) => {
     handlerRef.current(event)
   }, [])
 

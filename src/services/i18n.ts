@@ -5,6 +5,7 @@
 // does not expose the i18n module yet.
 
 import { useCallback, useSyncExternalStore } from 'react'
+import type { MomAISDK } from 'momai:sdk'
 import ptBRDict from '../locales/pt-BR.json'
 import enUSDict from '../locales/en-US.json'
 import esDict from '../locales/es.json'
@@ -43,11 +44,11 @@ export function normalizeLocale(value?: string | null): ExtensionLocale {
   return DEFAULT_LOCALE
 }
 
-function readSdk(): any {
+function readSdk(): MomAISDK | null {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = require('momai:sdk')
-    return mod?.default ?? mod ?? null
+    // The host exposes the public SDK instance on the global object (the
+    // bundle maps `momai:sdk` to the same instance in production).
+    return globalThis.MomAISDK ?? null
   } catch {
     return null
   }
@@ -55,15 +56,15 @@ function readSdk(): any {
 
 export function getExtensionLocale(): ExtensionLocale {
   try {
-    const sdk = (globalThis as any)?.MomAISDK ?? readSdk()
-    const fromSdk = sdk?.i18n?.getLocale?.()
+    const sdk = readSdk()
+    const fromSdk = sdk?.i18n?.getLocale()
     if (typeof fromSdk === 'string' && fromSdk) return normalizeLocale(fromSdk)
   } catch {
     // Fall through to host storage below.
   }
   try {
     if (typeof window !== 'undefined') {
-      const fromWindow = (window as any).__MOMAI_LOCALE__
+      const fromWindow = window.__MOMAI_LOCALE__
       if (typeof fromWindow === 'string' && fromWindow) return normalizeLocale(fromWindow)
       const stored = window.localStorage?.getItem('momai_locale')
       if (stored) return normalizeLocale(stored)
@@ -129,9 +130,9 @@ let cachedLocale: ExtensionLocale | null = null
 let hostListenersAttached = false
 let hostCleanups: Array<() => void> = []
 
-function readSdkInstance(): any {
+function readSdkInstance(): MomAISDK | null {
   try {
-    return (globalThis as any)?.MomAISDK ?? readSdk()
+    return readSdk()
   } catch {
     return null
   }
@@ -172,7 +173,7 @@ function attachHostLocaleListeners(): void {
   if (typeof window === 'undefined') return
   const handleCustom = (event: Event) => {
     const detail = (event as CustomEvent<{ locale?: string }>).detail
-    setCachedLocale(detail?.locale ?? (window as any).__MOMAI_LOCALE__ ?? getExtensionLocale())
+    setCachedLocale(detail?.locale ?? window.__MOMAI_LOCALE__ ?? getExtensionLocale())
   }
   const handleStorage = (event: StorageEvent) => {
     if (event.key === 'momai_locale') setCachedLocale(event.newValue ?? getExtensionLocale())

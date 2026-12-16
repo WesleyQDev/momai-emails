@@ -93,7 +93,7 @@ export function useFolders({
     try {
       const res = await emailApi.listFolders(accId)
       if (reqSeq !== currentFoldersSeqRef.current || accId !== activeAccountIdRef.current) return
-      if (res && !res.ok && (res as any).errorCode === 'no_account') {
+      if (!res.ok && res.errorCode === 'no_account') {
         void loadAccountsRef.current?.({ allowEmpty: true })
         return
       }

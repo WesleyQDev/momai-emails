@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react'
+import sdk from 'momai:sdk'
 import {
   StarIcon as StarSolid,
   ArrowPathIcon,
@@ -95,7 +96,10 @@ interface EmailListProps {
   onBatchMarkRead: (ids: string[]) => void
   onRestore?: (id: string) => void
   onBatchRestore?: (ids: string[]) => void
-  onOpenAttachment?: (msg: EmailMessage, attachment: EmailAttachment) => Promise<any> | void
+  onOpenAttachment?: (
+    msg: EmailMessage,
+    attachment: EmailAttachment
+  ) => Promise<{ ok: boolean; error?: string; cancelled?: boolean } | void> | void
   folders?: EmailFolder[]
   onReply?: (msg: EmailMessage) => void
   onReplyAll?: (msg: EmailMessage) => void
@@ -849,17 +853,8 @@ export const EmailList: React.FC<EmailListProps> = ({
                 onClick: () => {
                   const selection = typeof window !== 'undefined' ? window.getSelection()?.toString()?.trim() : ''
                   const textToShare = selection || `${contextMenu.msg.subject}\n\n${contextMenu.msg.snippet || ''}`
-                  if (typeof window !== 'undefined') {
-                    const sdk = (window as any).MomAISDK
-                    if (sdk?.share?.open) {
-                      void sdk.share.open({ title: contextMenu.msg.subject, text: textToShare })
-                    } else {
-                      window.dispatchEvent(
-                        new CustomEvent('momai:share-open', {
-                          detail: { payload: { title: contextMenu.msg.subject, text: textToShare } }
-                        })
-                      )
-                    }
+                  if (typeof sdk.share?.open === 'function') {
+                    void sdk.share.open({ title: contextMenu.msg.subject, text: textToShare })
                   }
                 }
               },

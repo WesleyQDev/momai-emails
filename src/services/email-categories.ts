@@ -19,7 +19,7 @@ function extractLabels(input: CategoryInput): string[] {
   if (!input) return []
   const raw = input.labels || input.rawLabels || input.xGmLabels
   if (Array.isArray(raw)) return raw.map(String)
-  if (raw && typeof (raw as any)[Symbol.iterator] === 'function' && typeof raw !== 'string') {
+  if (raw && typeof (raw as Iterable<string>)[Symbol.iterator] === 'function') {
     return Array.from(raw).map(String)
   }
   return []

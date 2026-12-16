@@ -67,8 +67,14 @@ interface EmailReaderProps {
   onDelete: (id: string) => void
   onMarkUnread: (id: string) => void
   onQuickSendReply: (body: string) => Promise<boolean>
-  onOpenAttachment?: (email: EmailMessage, attachment: EmailAttachment) => Promise<any> | void
-  onSaveAttachment?: (email: EmailMessage, attachment: EmailAttachment) => Promise<any> | void
+  onOpenAttachment?: (
+    email: EmailMessage,
+    attachment: EmailAttachment
+  ) => Promise<{ ok: boolean; error?: string; cancelled?: boolean } | void> | void
+  onSaveAttachment?: (
+    email: EmailMessage,
+    attachment: EmailAttachment
+  ) => Promise<{ ok: boolean; error?: string; cancelled?: boolean } | void> | void
   activeFolder?: string
   folders?: EmailFolder[]
   onToggleStarred?: (id: string, currentStarred: boolean) => void

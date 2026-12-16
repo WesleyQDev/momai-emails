@@ -5,20 +5,38 @@
 
 'use strict'
 
-function extractLabels(input) {
+interface EmailCategoryInput {
+  from?: unknown
+  name?: unknown
+  subject?: unknown
+  category?: unknown
+  labels?: unknown
+  rawLabels?: unknown
+  xGmLabels?: unknown
+}
+
+function extractLabels(input: EmailCategoryInput | null | undefined): string[] {
   if (!input) return []
   const raw = input.labels || input.rawLabels || input.xGmLabels
   if (Array.isArray(raw)) return raw.map(String)
-  if (raw && typeof raw[Symbol.iterator] === 'function' && typeof raw !== 'string') {
-    return Array.from(raw).map(String)
+  if (
+    raw &&
+    typeof raw !== 'string' &&
+    typeof (raw as { [Symbol.iterator]?: unknown })[Symbol.iterator] === 'function'
+  ) {
+    return Array.from(raw as Iterable<unknown>).map(String)
   }
   return []
 }
 
-function readAddress(input) {
+function readAddress(input: EmailCategoryInput): { from: string; name: string; subject: string } {
   const rawFrom = input ? input.from : null
-  const address = typeof rawFrom === 'string' ? rawFrom : (rawFrom && (rawFrom.address || '')) || ''
-  const name = typeof rawFrom === 'string' ? '' : (rawFrom && (rawFrom.name || '')) || ''
+  const fromObject =
+    rawFrom && typeof rawFrom === 'object'
+      ? (rawFrom as { address?: unknown; name?: unknown })
+      : null
+  const address = typeof rawFrom === 'string' ? rawFrom : (fromObject && (fromObject.address || '')) || ''
+  const name = typeof rawFrom === 'string' ? '' : (fromObject && (fromObject.name || '')) || ''
   return {
     from: String(address).toLowerCase(),
     name: String(name).toLowerCase(),
@@ -27,7 +45,7 @@ function readAddress(input) {
 }
 
 // Server-provided categories (Gmail X-GM-RAW) win over local heuristics.
-const EXPLICIT_CATEGORY_MAP = {
+const EXPLICIT_CATEGORY_MAP: Record<string, string> = {
   primary: 'primary',
   personal: 'primary',
   promotions: 'promotions',
@@ -36,7 +54,7 @@ const EXPLICIT_CATEGORY_MAP = {
   forums: 'updates'
 }
 
-function normalizeExplicitCategory(value) {
+function normalizeExplicitCategory(value: unknown): string | null {
   if (!value) return null
   return EXPLICIT_CATEGORY_MAP[String(value).toLowerCase()] || null
 }
@@ -45,11 +63,11 @@ function normalizeExplicitCategory(value) {
 // GitHub notification mail belongs under Atualizações by user preference.
 const PINNED_UPDATE_SENDERS = ['notifications@github.com']
 
-function isPinnedUpdateSender(from) {
+function isPinnedUpdateSender(from: string): boolean {
   return PINNED_UPDATE_SENDERS.some((sender) => from.includes(sender))
 }
 
-function classifyEmailCategory(input) {
+function classifyEmailCategory(input?: EmailCategoryInput | null): string {
   const parts = readAddress(input || {})
   const from = parts.from
   const name = parts.name
@@ -95,7 +113,7 @@ function classifyEmailCategory(input) {
   return 'primary'
 }
 
-function shouldNotifyForCategory(category, primaryOnly) {
+function shouldNotifyForCategory(category: string, primaryOnly?: boolean): boolean {
   if (!primaryOnly) return true
   return category === 'primary'
 }

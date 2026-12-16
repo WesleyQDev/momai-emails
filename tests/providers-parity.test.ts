@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { PROVIDERS, detectProviderFromEmail, type ProviderId } from '../src/services/providers'
-import workerModule from '../providers-data'
+interface WorkerProvidersModule {
+  PROVIDERS: Record<string, unknown>
+  detectProviderFromEmail: (email: string) => string
+}
+const workerModule = require('../providers-data.ts') as WorkerProvidersModule & {
+  default?: WorkerProvidersModule
+}
 
 // providers-data.ts is the CommonJS worker copy of the UI presets; depending
 // on interop it arrives as the module itself or under `default`.
-const worker: any = (workerModule as any)?.PROVIDERS ? workerModule : (workerModule as any).default
+const worker: WorkerProvidersModule = workerModule.PROVIDERS
+  ? workerModule
+  : workerModule.default ?? workerModule
 
 const PROVIDER_IDS: ProviderId[] = ['gmail', 'outlook', 'hotmail', 'yahoo', 'custom']
 

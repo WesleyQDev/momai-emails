@@ -1,13 +1,10 @@
 import React from 'react'
-import type { ContextMenuOption, ContextMenuProps } from '../types/momai-sdk'
-import { ContextMenu as SdkContextMenu } from '../../../../momai/packages/momai-sdk/src/ContextMenu'
+import { ContextMenu as SdkContextMenu } from 'momai:sdk'
+import type { ContextMenuOption, ContextMenuProps } from 'momai:sdk'
 
-export type { ContextMenuOption, ContextMenuProps }
+export type { ContextMenuOption, ContextMenuProps } from 'momai:sdk'
 
 export default function ContextMenu(props: ContextMenuProps): React.ReactElement | null {
-  const Comp =
-    (typeof window !== 'undefined' && (window as any).MomAISDK?.ContextMenu) ||
-    SdkContextMenu
-
-  return React.createElement(Comp, props)
+  if (typeof SdkContextMenu !== 'function') return null
+  return React.createElement(SdkContextMenu, props)
 }

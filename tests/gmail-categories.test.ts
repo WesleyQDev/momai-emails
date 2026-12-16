@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import {
+const {
   mapGmailCategoryToUi,
   normalizeGmailCategory,
   resolveGmailCategories,
   applyGmailCategories,
   listCategoryMessages
-} from '../email-client'
+} = require('../email-client.ts')
 
 function fakeGmailClient(byCategory: Record<string, number[]>, options: { capable?: boolean; fail?: boolean } = {}) {
   const capable = options.capable !== false

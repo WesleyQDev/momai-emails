@@ -17,22 +17,47 @@ import {
   ArrowUpTrayIcon,
   EyeIcon
 } from '@heroicons/react/24/outline'
-import type { PublicEmailAccount, SendEmailPayload, OutgoingAttachment } from '../services/types'
-import sdk from 'momai:sdk'
-const FallbackInput = (props: any) => {
-  const { autocompleteOptions, containerClassName, ghostClassName, onSuggestionAccept, enableHistoryNav, recordOnEnter, ...rest } = props
+import type {
+  PublicEmailAccount,
+  SendEmailPayload,
+  OutgoingAttachment
+} from '../services/types'
+import sdk, {
+  type AutocompleteHistoryEntry,
+  type AutocompleteInputProps,
+  type ScopedHistoryStoreConstructor,
+  type ScopedHistoryStoreInstance
+} from 'momai:sdk'
+const FallbackInput: React.FC<AutocompleteInputProps> = ({
+  autocompleteOptions: _autocompleteOptions,
+  containerClassName: _containerClassName,
+  ghostClassName: _ghostClassName,
+  onSuggestionAccept: _onSuggestionAccept,
+  enableHistoryNav: _enableHistoryNav,
+  recordOnEnter: _recordOnEnter,
+  ...rest
+}) => {
   return <input {...rest} />
 }
-const AutocompleteInput = (sdk as any)?.AutocompleteInput || FallbackInput
-class LocalFallbackStore {
+const AutocompleteInput: React.ComponentType<AutocompleteInputProps> =
+  sdk.AutocompleteInput || FallbackInput
+class LocalFallbackStore implements ScopedHistoryStoreInstance {
   readonly storageKey: string
   constructor(public namespace: string, public maxEntries = 300) {
     this.storageKey = `momai:ext:${namespace}:history`
   }
-  load(): Array<{ text: string; count?: number; lastUsed?: number }> {
+  load(): AutocompleteHistoryEntry[] {
     try {
       const raw = localStorage.getItem(this.storageKey)
-      return raw ? JSON.parse(raw) : []
+      if (!raw) return []
+      const parsed: unknown = JSON.parse(raw)
+      if (!Array.isArray(parsed)) return []
+      return parsed.filter(
+        (item): item is AutocompleteHistoryEntry =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as { text?: unknown }).text === 'string'
+      )
     } catch {
       return []
     }
@@ -41,13 +66,14 @@ class LocalFallbackStore {
     try {
       const text = (typeof textOrItem === 'string' ? textOrItem : textOrItem.text).trim()
       if (!text) return
-      const list = this.load().filter((x: any) => x.text.toLowerCase() !== text.toLowerCase())
+      const list = this.load().filter((x) => x.text.toLowerCase() !== text.toLowerCase())
       list.unshift({ text, count: 1, lastUsed: Date.now() })
       localStorage.setItem(this.storageKey, JSON.stringify(list.slice(0, this.maxEntries)))
     } catch {}
   }
 }
-const ScopedHistoryStore = (sdk as any)?.ScopedHistoryStore || (typeof window !== 'undefined' && (window as any).MomAISDK?.ScopedHistoryStore) || LocalFallbackStore
+const ScopedHistoryStore: ScopedHistoryStoreConstructor =
+  sdk.ScopedHistoryStore || LocalFallbackStore
 import ContextMenu from './ContextMenu'
 import { getHostOverlayRoot } from './overlay-root'
 import { OVERLAY_PRIORITY, useOverlayLayer } from '../hooks/useOverlayLayer'
@@ -1237,9 +1263,16 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       const container = document.createElement('div')
       container.appendChild(range.cloneContents())
       const html = container.innerHTML
-      const clipboard = typeof navigator !== 'undefined' ? (navigator.clipboard as any) : null
+      const clipboard: Clipboard | undefined =
+        typeof navigator !== 'undefined' ? navigator.clipboard : undefined
       if (clipboard) {
-        const ClipboardItemCtor = (globalThis as any).ClipboardItem
+        type ClipboardItemCtor = new (
+          items: Record<string, string | Blob | PromiseLike<string | Blob>>
+        ) => ClipboardItem
+        const clipboardItemScope = globalThis as {
+          ClipboardItem?: ClipboardItemCtor
+        }
+        const ClipboardItemCtor = clipboardItemScope.ClipboardItem
         if (typeof clipboard.write === 'function' && typeof ClipboardItemCtor === 'function') {
           try {
             await clipboard.write([
@@ -1805,8 +1838,8 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {attachments.map((att) => {
-                  const isImage = att.contentType.startsWith('image/') || Boolean(att.previewUrl)
-                  const fileInfo = getAttachmentFileInfo(att.filename, att.contentType)
+                  const isImage = (att.contentType || '').startsWith('image/') || Boolean(att.previewUrl)
+                  const fileInfo = getAttachmentFileInfo(att.filename, att.contentType || '')
 
                   return (
                     <div
@@ -1843,7 +1876,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                           {att.filename}
                         </p>
                         <p className="text-[10px] text-text-muted mt-0.5">
-                          {att.size > 0 ? formatFileSize(att.size) : isImage ? t('composer.attachment.imageFallback') : fileInfo.label}
+                          {att.size && att.size > 0 ? formatFileSize(att.size) : isImage ? t('composer.attachment.imageFallback') : fileInfo.label}
                         </p>
                       </div>
 
@@ -1852,7 +1885,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation()
-                          removeAttachment(att.id)
+                          if (att.id) removeAttachment(att.id)
                         }}
                         className="absolute top-1 right-1 w-5 h-5 rounded-full bg-input/80 hover:bg-error text-text-muted hover:text-white flex items-center justify-center transition-all z-10 cursor-pointer shadow-xs border border-border/60 hover:border-transparent"
                         title={t('composer.preview.remove')}

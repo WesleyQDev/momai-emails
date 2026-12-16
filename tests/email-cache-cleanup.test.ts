@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import {
+const {
   getMessageCacheDir,
   getLegacyMessageCacheDir,
   pruneMessageCache,
@@ -11,7 +11,7 @@ import {
   invalidateMessageCache,
   setAttachmentsBaseDir,
   MESSAGE_CACHE_MAX_AGE_MS
-} from '../email-client'
+} = require('../email-client.ts')
 
 const account = { id: 'acc_1', email: 'user@example.com' }
 

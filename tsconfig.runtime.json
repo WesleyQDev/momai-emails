@@ -4,8 +4,7 @@
     "lib": ["ES2022"],
     "module": "node16",
     "moduleResolution": "node16",
-    "strict": false,
-    "noImplicitAny": false,
+    "strict": true,
     "noEmit": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
@@ -17,8 +16,10 @@
     "account-manager.ts",
     "email-client.ts",
     "email-categories.ts",
+    "imap-connection-policy.ts",
     "providers-data.ts",
     "secure-storage-bridge.ts",
+    "storage-ipc.ts",
     "runtime-shim.d.ts"
   ]
 }

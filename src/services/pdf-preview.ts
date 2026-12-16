@@ -44,7 +44,7 @@ export async function renderPdfFirstPageToDataUrl(pdfData: Uint8Array | ArrayBuf
       canvas,
       canvasContext: ctx,
       viewport
-    } as any).promise
+    }).promise
 
     return canvas.toDataURL('image/jpeg', 0.85)
   } catch (err) {

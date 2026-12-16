@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { getAttachmentsBaseDir, setAttachmentsBaseDir } from '../email-client'
+const { getAttachmentsBaseDir, setAttachmentsBaseDir } = require('../email-client.ts')
 
 describe('getAttachmentsBaseDir (unified extension cache)', () => {
   afterEach(() => {

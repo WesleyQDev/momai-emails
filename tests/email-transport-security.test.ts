@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildImapClientOptions, buildSmtpTransportOptions } from '../email-client'
+const { buildImapClientOptions, buildSmtpTransportOptions } = require('../email-client.ts')
 
 function makeAccount(overrides: any = {}) {
   return {
