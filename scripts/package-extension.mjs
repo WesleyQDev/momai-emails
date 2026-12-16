@@ -1,58 +1,43 @@
-import { execSync } from 'child_process'
-import fs from 'fs'
-import path from 'path'
-import crypto from 'crypto'
-import { fileURLToPath } from 'url'
+#!/usr/bin/env node
+/**
+ * Legacy local packager — deprecated, redirects to the canonical one.
+ *
+ * Packaging is owned by the centralized packager in the workspace root
+ * (`<workspace>/package-extension.mjs`, wired as `pnpm package` in
+ * package.json). This stub only forwards to it: the previous local
+ * implementation pruned devDependencies in place and zipped a stale file
+ * list that omitted runtime modules (storage-ipc.ts,
+ * imap-connection-policy.ts, email-categories.ts), producing broken zips
+ * and corrupting the dev install. Do not reintroduce local packaging logic.
+ */
+
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const rootDir = path.resolve(__dirname, '..')
+const extensionRoot = path.resolve(__dirname, '..')
+const canonicalPackager = path.resolve(extensionRoot, '..', 'package-extension.mjs')
 
-const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'))
-const version = pkg.version
-const zipName = `momai-emails-v${version}.zip`
+if (!existsSync(canonicalPackager)) {
+  console.error(
+    `[momai-emails:package] Packager canônico não encontrado em: ${canonicalPackager}\n` +
+      'Empacote a partir do workspace (pnpm run package dentro do workspace de extensões) ' +
+      'ou rode o packager centralizado na raiz do workspace. Build abortado.'
+  )
+  process.exit(1)
+}
 
-console.log(`[package] Empacotando MomAI E-mails v${version}...`)
+console.log('[momai-emails:package] Redirecionando para o packager canônico do workspace...')
+const result = spawnSync(process.execPath, [canonicalPackager, ...process.argv.slice(2)], {
+  cwd: extensionRoot,
+  stdio: 'inherit'
+})
 
-// 1. Build UI
-console.log('[package] Buildando UI...')
-execSync('node build.mjs', { cwd: rootDir, stdio: 'inherit' })
+if (result.error) {
+  console.error('[momai-emails:package] Falha ao executar o packager canônico:', result.error.message)
+  process.exit(1)
+}
 
-// 2. Prune dev dependencies
-console.log('[package] Limpando devDependencies (pnpm prune --prod)...')
-execSync('pnpm prune --prod', { cwd: rootDir, stdio: 'inherit' })
-
-// 3. Compactar arquivos necessários
-console.log('[package] Compactando ZIP final...')
-const items = [
-  'manifest.json',
-  'README.md',
-  'SKILL.md',
-  'AUTOMATION.md',
-  'package.json',
-  'runtime.ts',
-  'runtime-shim.d.ts',
-  'account-manager.ts',
-  'email-client.ts',
-  'providers-data.ts',
-  'secure-storage-bridge.ts',
-  'icon.svg',
-  'dist',
-  'node_modules'
-].join(',')
-
-const psCmd = `Compress-Archive -Path ${items} -DestinationPath ${zipName} -Force`
-execSync(`powershell -NoProfile -Command "${psCmd}"`, { cwd: rootDir, stdio: 'inherit' })
-
-// 4. Calcular SHA256 e tamanho
-const zipBuf = fs.readFileSync(path.join(rootDir, zipName))
-const hash = crypto.createHash('sha256').update(zipBuf).digest('hex')
-const sizeMB = (zipBuf.length / (1024 * 1024)).toFixed(2)
-
-console.log(`\n✅ Pacote gerado com sucesso!`)
-console.log(`📦 Arquivo:  ${zipName}`)
-console.log(`📊 Tamanho:  ${sizeMB} MB`)
-console.log(`🔒 SHA256:   ${hash}\n`)
-
-// 5. Restore full dev dependencies for ongoing local work
-console.log('[package] Restaurando dependências de desenvolvimento (pnpm install)...')
-execSync('pnpm install', { cwd: rootDir, stdio: 'inherit' })
+process.exit(result.status ?? 1)
