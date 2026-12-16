@@ -2,6 +2,7 @@
 // Reading pane with sanitized HTML (DOMPurify), attachments, action toolbar, and quick reply
 
 import React, { useState, useEffect, useRef } from 'react'
+import { OVERLAY_PRIORITY, useOverlayLayer } from '../hooks/useOverlayLayer'
 import {
   ArrowLeftIcon,
   ArrowUturnLeftIcon,
@@ -104,6 +105,8 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
   const [loadedById, setLoadedById] = useState<Record<string, EmailMessage>>({})
   const loadedOrderRef = useRef<string[]>([])
   const loadedAccountRef = useRef<string | undefined>(undefined)
+  const moveMenuRef = useRef<HTMLDivElement>(null)
+  const moveButtonRef = useRef<HTMLButtonElement>(null)
   const { locale, t } = useExtensionLocale()
 
   const threadKey =
@@ -131,6 +134,30 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
     }
     loadedAccountRef.current = accountId
   }, [email?.accountId])
+
+  // Escape closes only the move menu (through the shared overlay stack) and
+  // returns focus to its trigger; clicking outside closes it too.
+  useOverlayLayer({
+    active: showMoveMenu,
+    priority: OVERLAY_PRIORITY.dropdown,
+    onEscape: () => {
+      setShowMoveMenu(false)
+      return true
+    },
+    restoreFocus: true,
+    restoreFocusRef: moveButtonRef
+  })
+
+  useEffect(() => {
+    if (!showMoveMenu) return
+    const handlePointerDown = (event: MouseEvent) => {
+      if (moveMenuRef.current && !moveMenuRef.current.contains(event.target as Node)) {
+        setShowMoveMenu(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    return () => document.removeEventListener('mousedown', handlePointerDown)
+  }, [showMoveMenu])
 
   useEffect(() => {
     if (!email || !hasReadableBody(email)) return
@@ -296,8 +323,9 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
           <button
             type="button"
             onClick={onBack}
-            className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors mr-2"
+            className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors mr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
             title={t('reader.back')}
+            aria-label={t('reader.back')}
           >
             <ArrowLeftIcon className="w-4 h-4" />
           </button>
@@ -326,8 +354,9 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
             <button
               type="button"
               onClick={() => onToggleStarred(email.id, email.starred)}
-              className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors"
+              className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
               title={favoriteLabel}
+              aria-label={favoriteLabel}
             >
               {email.starred ? (
                 <StarSolid className={`w-4 h-4 ${starredToneClass(email.starred)}`} />
@@ -340,8 +369,9 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
           <button
             type="button"
             onClick={() => onMarkUnread(email.id)}
-            className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors"
+            className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
             title={t('reader.markUnread')}
+            aria-label={t('reader.markUnread')}
           >
             <EnvelopeIcon className="w-4 h-4" />
           </button>
@@ -349,8 +379,9 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
           <button
             type="button"
             onClick={() => onDelete(email.id)}
-            className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors"
+            className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
             title={t('reader.delete')}
+            aria-label={t('reader.delete')}
           >
             <TrashIcon className="w-4 h-4" />
           </button>
@@ -359,8 +390,9 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
             <button
               type="button"
               onClick={() => onRestore?.(email.id)}
-              className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors"
+              className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
               title={t('reader.restore')}
+              aria-label={t('reader.restore')}
             >
               <ArrowUturnLeftIcon className="w-4 h-4" />
             </button>
@@ -535,19 +567,26 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
             </button>
           )}
           {canMove && (
-            <div className="relative">
+            <div className="relative" ref={moveMenuRef}>
               <button
+                ref={moveButtonRef}
                 type="button"
                 onClick={() => setShowMoveMenu((prev) => !prev)}
                 disabled={isMoving}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-full border border-border/80 hover:border-border bg-input/40 hover:bg-input text-xs font-semibold text-text transition-all cursor-pointer shadow-xs disabled:opacity-50"
+                aria-haspopup="menu"
+                aria-expanded={showMoveMenu}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-full border border-border/80 hover:border-border bg-input/40 hover:bg-input text-xs font-semibold text-text transition-all cursor-pointer shadow-xs disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                 title={t('reader.move')}
               >
                 <FolderIcon className="w-3.5 h-3.5" />
                 <span>{isMoving ? t('reader.moving') : t('reader.move')}</span>
               </button>
               {showMoveMenu && (
-                <div className="absolute left-0 bottom-full mb-2 min-w-44 max-h-56 overflow-y-auto rounded-lg border border-border bg-card shadow-xl p-1 z-20">
+                <div
+                  role="menu"
+                  aria-label={t('reader.moveTitle')}
+                  className="absolute left-0 bottom-full mb-2 min-w-44 max-h-56 overflow-y-auto rounded-lg border border-border bg-card shadow-xl p-1 z-20"
+                >
                   <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-text-muted">
                     {t('reader.moveTitle')}
                   </div>
@@ -555,8 +594,9 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
                     <button
                       key={folder.path}
                       type="button"
+                      role="menuitem"
                       onClick={() => handleMoveSelect(folder.path)}
-                      className="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-text hover:bg-input transition-colors"
+                      className="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-text hover:bg-input transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                     >
                       {formatFolderName(folder.name, folder.role, locale)}
                     </button>

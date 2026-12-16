@@ -307,5 +307,12 @@
   "connect.gmailFaq.step2Item2": "En el campo **«Nombre de la aplicación»** escribe **MomAI** y haz clic en **Crear** o **Generar**.",
   "connect.gmailFaq.step2Item3": "Copia los **16 caracteres** mostrados (p. ej. `abcd efgh ijkl mnop`); puedes pegarlos con o sin espacios en el campo «Contraseña de aplicaciones» de arriba. Guárdala en un lugar seguro: Google solo muestra esa contraseña una vez.",
   "connect.gmailFaq.step2Guide": "📘 Guía oficial (es): [Iniciar sesión con contraseñas de aplicaciones](https://support.google.com/accounts/answer/185839?hl=es)",
-  "connect.gmailFaq.shortcut": "Atajo alternativo: también puedes ir a [myaccount.google.com/security](https://myaccount.google.com/security) → «Cómo inicias sesión en Google» → «Verificación en dos pasos»."
+  "connect.gmailFaq.shortcut": "Atajo alternativo: también puedes ir a [myaccount.google.com/security](https://myaccount.google.com/security) → «Cómo inicias sesión en Google» → «Verificación en dos pasos».",
+  "connect.showPassword": "Mostrar contraseña",
+  "connect.hidePassword": "Ocultar contraseña",
+  "connect.imapPort": "Puerto IMAP",
+  "connect.smtpPort": "Puerto SMTP",
+  "list.openEmail": "Abrir correo: {subject}",
+  "list.selectEmail": "Seleccionar correo: {subject}",
+  "composer.bodyLabel": "Cuerpo del mensaje"
 }

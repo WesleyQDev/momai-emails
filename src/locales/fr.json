@@ -307,5 +307,12 @@
   "connect.gmailFaq.step2Item2": "Dans le champ **« Nom de l'application »**, saisissez **MomAI** puis cliquez sur **Créer** ou **Générer**.",
   "connect.gmailFaq.step2Item3": "Copiez les **16 caractères** affichés (par ex. `abcd efgh ijkl mnop`) — vous pouvez les coller avec ou sans espaces dans le champ « Mot de passe des applications » ci-dessus. Conservez-le en lieu sûr ; Google n'affiche ce mot de passe qu'une seule fois.",
   "connect.gmailFaq.step2Guide": "📘 Guide officiel : [Se connecter avec des mots de passe des applications](https://support.google.com/accounts/answer/185839?hl=fr)",
-  "connect.gmailFaq.shortcut": "Raccourci : vous pouvez aussi aller sur [myaccount.google.com/security](https://myaccount.google.com/security) → « Comment vous vous connectez à Google » → « Validation en deux étapes »."
+  "connect.gmailFaq.shortcut": "Raccourci : vous pouvez aussi aller sur [myaccount.google.com/security](https://myaccount.google.com/security) → « Comment vous vous connectez à Google » → « Validation en deux étapes ».",
+  "connect.showPassword": "Afficher le mot de passe",
+  "connect.hidePassword": "Masquer le mot de passe",
+  "connect.imapPort": "Port IMAP",
+  "connect.smtpPort": "Port SMTP",
+  "list.openEmail": "Ouvrir l’e-mail : {subject}",
+  "list.selectEmail": "Sélectionner l’e-mail : {subject}",
+  "composer.bodyLabel": "Corps du message"
 }

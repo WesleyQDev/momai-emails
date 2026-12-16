@@ -307,5 +307,12 @@
   "connect.gmailFaq.step2Item2": "In the **\"App name\"** field type **MomAI** and click **Create** or **Generate**.",
   "connect.gmailFaq.step2Item3": "Copy the **16 characters** shown (e.g. `abcd efgh ijkl mnop`) — you can paste with or without spaces into the \"App Password\" field above. Save it securely; Google shows it only once.",
   "connect.gmailFaq.step2Guide": "📘 Official guide: [Sign in with app passwords](https://support.google.com/accounts/answer/185839?hl=en)",
-  "connect.gmailFaq.shortcut": "Shortcut: you can also go to [myaccount.google.com/security](https://myaccount.google.com/security) → \"How you sign in to Google\" → \"2-Step Verification\"."
+  "connect.gmailFaq.shortcut": "Shortcut: you can also go to [myaccount.google.com/security](https://myaccount.google.com/security) → \"How you sign in to Google\" → \"2-Step Verification\".",
+  "connect.showPassword": "Show password",
+  "connect.hidePassword": "Hide password",
+  "connect.imapPort": "IMAP port",
+  "connect.smtpPort": "SMTP port",
+  "list.openEmail": "Open email: {subject}",
+  "list.selectEmail": "Select email: {subject}",
+  "composer.bodyLabel": "Message body"
 }

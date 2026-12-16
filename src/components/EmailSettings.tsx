@@ -6,6 +6,7 @@ import React from 'react'
 import { ArrowLeftIcon, ArrowPathIcon } from '@heroicons/react/24/outline'
 import type { EmailSettings as EmailSettingsState, UnreadWindowHours } from '../services/settings'
 import { useExtensionLocale } from '../services/i18n'
+import { OVERLAY_PRIORITY, useOverlayLayer } from '../hooks/useOverlayLayer'
 
 interface EmailSettingsProps {
   accountEmail: string
@@ -26,7 +27,7 @@ const Toggle: React.FC<{ on: boolean; onToggle: () => void; label: string }> = (
     aria-checked={on}
     aria-label={label}
     onClick={onToggle}
-    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border transition-colors duration-200 ease-in-out focus:outline-none ${
+    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-offset-2 ${
       on ? 'bg-info border-info' : 'bg-input border-border/80'
     }`}
   >
@@ -46,13 +47,13 @@ const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title
 )
 
 const Row: React.FC<{ label: string; hint?: string; control: React.ReactNode }> = ({ label, hint, control }) => (
-  <label className="flex items-center justify-between gap-4 px-4 py-3 cursor-pointer">
+  <div className="flex items-center justify-between gap-4 px-4 py-3">
     <span className="min-w-0">
       <span className="block font-medium text-text text-sm">{label}</span>
       {hint && <span className="block text-xs text-text-muted mt-0.5">{hint}</span>}
     </span>
     {control}
-  </label>
+  </div>
 )
 
 export const EmailSettings: React.FC<EmailSettingsProps> = ({
@@ -68,16 +69,13 @@ export const EmailSettings: React.FC<EmailSettingsProps> = ({
 }) => {
   const { t } = useExtensionLocale()
 
-  React.useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        onBack()
-      }
+  useOverlayLayer({
+    priority: OVERLAY_PRIORITY.settings,
+    onEscape: () => {
+      onBack()
+      return true
     }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onBack])
+  })
 
   return (
     <div className="flex-1 min-h-0 flex flex-col border-l border-border overflow-hidden">
@@ -85,8 +83,9 @@ export const EmailSettings: React.FC<EmailSettingsProps> = ({
         <button
           type="button"
           onClick={onBack}
-          className="p-2 rounded-full hover:bg-input text-text-muted hover:text-text transition-colors cursor-pointer"
+          className="p-2 rounded-full hover:bg-input text-text-muted hover:text-text transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
           title={t('settings.back')}
+          aria-label={t('settings.back')}
         >
           <ArrowLeftIcon className="w-5 h-5" />
         </button>

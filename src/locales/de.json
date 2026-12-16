@@ -307,5 +307,12 @@
   "connect.gmailFaq.step2Item2": "Trage im Feld **„App-Name“** **MomAI** ein und klicke auf **Erstellen** oder **Generieren**.",
   "connect.gmailFaq.step2Item3": "Kopiere die angezeigten **16 Zeichen** (z. B. `abcd efgh ijkl mnop`) — du kannst sie mit oder ohne Leerzeichen in das Feld „App-Passwort“ oben einfügen. Bewahre sie sicher auf; Google zeigt dieses Passwort nur einmal an.",
   "connect.gmailFaq.step2Guide": "📘 Offizieller Leitfaden: [Mit App-Passwörtern anmelden](https://support.google.com/accounts/answer/185839?hl=de)",
-  "connect.gmailFaq.shortcut": "Alternative Abkürzung: Du kannst auch zu [myaccount.google.com/security](https://myaccount.google.com/security) → „So meldest du dich bei Google an“ → „Bestätigung in zwei Schritten“ wechseln."
+  "connect.gmailFaq.shortcut": "Alternative Abkürzung: Du kannst auch zu [myaccount.google.com/security](https://myaccount.google.com/security) → „So meldest du dich bei Google an“ → „Bestätigung in zwei Schritten“ wechseln.",
+  "connect.showPassword": "Passwort anzeigen",
+  "connect.hidePassword": "Passwort verbergen",
+  "connect.imapPort": "IMAP-Port",
+  "connect.smtpPort": "SMTP-Port",
+  "list.openEmail": "E-Mail öffnen: {subject}",
+  "list.selectEmail": "E-Mail auswählen: {subject}",
+  "composer.bodyLabel": "Nachrichtentext"
 }

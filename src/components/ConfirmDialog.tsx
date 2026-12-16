@@ -4,9 +4,10 @@
 // responding until the window is focused again. Destructive actions use this
 // themed dialog instead of the native browser dialog.
 
-import React, { useEffect, useId, useRef, useState } from 'react'
+import React, { useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getHostOverlayRoot } from './overlay-root'
+import { OVERLAY_PRIORITY, useOverlayLayer } from '../hooks/useOverlayLayer'
 
 export interface ConfirmDialogProps {
   message: string
@@ -28,30 +29,22 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   // page, so reading it during the first render avoids a fallback flash.
   const [root] = useState<HTMLElement | null>(() => getHostOverlayRoot())
   const cancelButtonRef = useRef<HTMLButtonElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
   const titleId = useId()
 
-  // Move focus into the dialog and restore the previous element on close, so
-  // keyboard users never lose their place.
-  useEffect(() => {
-    const previous = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
-    cancelButtonRef.current?.focus()
-    return () => {
-      previous?.focus()
-    }
-  }, [])
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
+  // Register as a modal layer: focus starts on Cancel, stays inside the dialog
+  // on Tab and returns to the previous element when the dialog closes.
+  useOverlayLayer({
+    priority: OVERLAY_PRIORITY.confirm,
+    onEscape: () => {
       onCancel()
-    }
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [onCancel])
+      return true
+    },
+    trapFocus: true,
+    containerRef: dialogRef,
+    initialFocusRef: cancelButtonRef,
+    restoreFocus: true
+  })
 
   const dialog = (
     <div
@@ -62,10 +55,12 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-sm rounded-2xl border border-border bg-card p-5 shadow-2xl animate-fade-in"
+        tabIndex={-1}
+        className="w-full max-w-sm rounded-2xl border border-border bg-card p-5 shadow-2xl animate-fade-in outline-none"
       >
         <p id={titleId} className="text-sm font-semibold text-text">
           {message}
@@ -75,14 +70,14 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             ref={cancelButtonRef}
             type="button"
             onClick={onCancel}
-            className="px-3.5 py-2 rounded-xl border border-border bg-input/40 text-xs font-medium text-text-muted hover:bg-input hover:text-text transition-colors"
+            className="px-3.5 py-2 rounded-xl border border-border bg-input/40 text-xs font-medium text-text-muted hover:bg-input hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
           >
             {cancelLabel}
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className="px-3.5 py-2 rounded-xl bg-error text-white text-xs font-semibold hover:opacity-90 active:scale-[0.99] transition-all"
+            className="px-3.5 py-2 rounded-xl bg-error text-white text-xs font-semibold hover:opacity-90 active:scale-[0.99] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
           >
             {confirmLabel}
           </button>
