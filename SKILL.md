@@ -16,36 +16,36 @@ As 21 ferramentas públicas da extensão são as listadas abaixo. A gestão de c
 1. **list_accounts** — Lista as contas de e-mail cadastradas e seus status (sem expor senhas). Sem parâmetros.
 2. **list_folders** — Lista as pastas IMAP de uma conta. Parâmetros: `accountId` (opcional; usa a conta ativa se omitido).
 3. **list_emails** — Lista as mensagens mais recentes de uma pasta (padrão: INBOX). Parâmetros: `accountId` (opcional), `folder`, `limit`, `unreadOnly`, `offset`, `includeCategories` e `category` (primary, promotions, social, updates, forums — somente contas Gmail).
-4. **read_email** — Lê o conteúdo completo, assunto, remetente, data e corpo de uma mensagem. Parâmetro obrigatório: `messageId` (aceita também os aliases `id`/`uid`). Opcionais: `accountId`, `folder` (padrão: INBOX), `markRead` (se false, abre sem marcar como lida).
-5. **search_emails** — Pesquisa e-mails no servidor por remetente, assunto ou palavra-chave. Parâmetros: `query` (obrigatório), `accountId` (opcional), `folder` (padrão: INBOX), `limit`.
+4. **read_email** - Lê o conteúdo completo, assunto, remetente, data e corpo de uma mensagem. Parâmetro obrigatório: `messageId` (UID numérico ou header Message-ID; aceita também os aliases `id`/`uid`). Opcionais: `accountId`, `folder` (padrão: INBOX), `markRead` (se false, abre sem marcar como lida).
+5. **search_emails** - Pesquisa e-mails no servidor por remetente, assunto ou palavra-chave. Parâmetros: `query` (obrigatório e não vazio), `accountId` (opcional), `folder` (padrão: INBOX), `limit`.
 
 #### Anexos
 
-6. **open_attachment** — Baixa um anexo e o abre com o aplicativo padrão do computador. Parâmetros: `messageId` (obrigatório; aliases `id`/`uid`), `filename`, `part`, `accountId` (opcional), `folder` (padrão: INBOX).
-7. **save_attachment** — Baixa um anexo e exibe o diálogo nativo para o usuário escolher onde salvar. Parâmetros: os mesmos de `open_attachment`.
-8. **get_attachment_preview** — Gera ou obtém a prévia/miniatura de um anexo (ex.: primeira página de um PDF). Parâmetros: `messageId` (obrigatório; aliases `id`/`uid`), `filename`, `accountId` (opcional), `folder` (padrão: INBOX).
+6. **open_attachment** - Baixa um anexo e o abre com o aplicativo padrão do computador. Anexos executáveis/scripts são bloqueados por segurança. Parâmetros: `messageId` (obrigatório; aliases `id`/`uid`), `filename`, `accountId` (opcional), `folder` (padrão: INBOX).
+7. **save_attachment** - Baixa um anexo e exibe o diálogo nativo para o usuário escolher onde salvar. Parâmetros: os mesmos de `open_attachment`.
+8. **get_attachment_preview** - Gera ou obtém a prévia/miniatura de um anexo (ex.: primeira página de um PDF). Parâmetros: `messageId` (obrigatório; aliases `id`/`uid`), `filename`, `accountId` (opcional), `folder` (padrão: INBOX).
 
 #### Envio e rascunho
 
-9. **send_email** — Envia um e-mail via SMTP. Parâmetros obrigatórios: `to`, `subject`, `body`. Opcionais: `isHtml`, `accountId`, `cc`, `bcc`, `inReplyTo`, `references` e `attachments` (itens com `filename`, `contentType` e `content` | `base64Data` | `path` | `cid`).
-10. **save_draft** — Salva o conteúdo atual na pasta Rascunhos via IMAP APPEND, sem enviar. Parâmetros: `to`, `subject`, `body`, `isHtml`, `accountId`, `cc`, `bcc`, `inReplyTo`, `references`, `attachments` (mesmo formato de `send_email`), `draftFolder` (opcional, resolvida automaticamente) e `replaceUid`/`replaceFolder` (rascunho anterior a remover após salvar).
-11. **reply_email** — Responde a um e-mail existente, preservando histórico e cabeçalhos. Parâmetros obrigatórios: `messageId`, `body`. Opcionais: `isHtml`, `replyAll`, `accountId`, `folder` (padrão: INBOX).
-12. **forward_email** — Encaminha um e-mail existente. Parâmetros obrigatórios: `messageId`, `to`. Opcionais: `comment`, `accountId`, `folder` (padrão: INBOX).
+9. **send_email** - Envia um e-mail via SMTP. Parâmetros obrigatórios: `to`, `subject`, `body`. Opcionais: `isHtml`, `accountId`, `cc`, `bcc`, `inReplyTo`, `references` e `attachments` (itens com `filename`, `contentType` e `content` | `base64Data` | `path` | `localPath` | `cid` | `contentId`). Prefira `content`/`base64Data`; `path`/`localPath` só é aceito dentro do cache de anexos da extensão.
+10. **save_draft** - Salva o conteúdo atual na pasta Rascunhos via IMAP APPEND, sem enviar. Parâmetros: `to`, `subject`, `body`, `isHtml`, `accountId`, `cc`, `bcc`, `inReplyTo`, `references`, `attachments` (mesmo formato de `send_email`), `draftFolder` (opcional, resolvida automaticamente) e `replaceUid`/`replaceFolder` (rascunho anterior a remover após salvar).
+11. **reply_email** - Responde a um e-mail existente, preservando histórico e cabeçalhos. Parâmetros obrigatórios: `messageId` (UID ou Message-ID; aliases `id`/`uid`) e `body`. Opcionais: `isHtml`, `replyAll`, `accountId`, `folder` (padrão: INBOX).
+12. **forward_email** - Encaminha um e-mail existente. Parâmetros obrigatórios: `messageId` (UID ou Message-ID; aliases `id`/`uid`) e `to`. Opcionais: `comment`, `accountId`, `folder` (padrão: INBOX).
 
 #### Organização
 
-13. **mark_as_read** — Marca um e-mail como lido (`messageId` obrigatório, alias `uid`; opcionais: `folder`, `accountId`).
-14. **mark_as_unread** — Marca um e-mail como não lido. Parâmetros: os mesmos de `mark_as_read`.
-15. **toggle_starred** — Favorita ou desfavorita um e-mail. Parâmetros obrigatórios: `messageId` (alias `uid`), `starred` (booleano). Opcionais: `accountId`, `folder`.
-16. **delete_email** — Move o e-mail para a lixeira. Parâmetros: `messageId` (obrigatório, alias `uid`), `folder`, `accountId` (opcionais).
-17. **move_email** — Move um e-mail para outra pasta. Parâmetros obrigatórios: `messageId` (alias `uid`), `toFolder`. Opcionais: `fromFolder` (padrão: INBOX), `accountId`.
+13. **mark_as_read** - Marca um e-mail como lido (`messageId` obrigatório — UID ou Message-ID, aliases `id`/`uid`; opcionais: `folder`, `accountId`).
+14. **mark_as_unread** - Marca um e-mail como não lido. Parâmetros: os mesmos de `mark_as_read`.
+15. **toggle_starred** - Favorita ou desfavorita um e-mail. Parâmetros obrigatórios: `messageId` (UID ou Message-ID; aliases `id`/`uid`), `starred` (booleano explícito). Opcionais: `accountId`, `folder`.
+16. **delete_email** - Move o e-mail para a lixeira. Parâmetros: `messageId` (obrigatório — UID ou Message-ID, aliases `id`/`uid`), `folder`, `accountId` (opcionais).
+17. **move_email** - Move um e-mail para outra pasta. Parâmetros obrigatórios: `messageId` (UID ou Message-ID; aliases `id`/`uid`), `toFolder`. Opcionais: `fromFolder` (padrão: INBOX), `accountId`.
 
 #### Contas (fluxo normal: interface da extensão)
 
-18. **add_account** — Cadastra (ou atualiza, com `id`) uma conta SMTP/IMAP. Parâmetros obrigatórios no manifesto: `provider`, `email`, `password`. Opcionais: `id`, `name`, `rememberPassword`, `imap` (`{host, port, secure, user}`), `smtp` (`{host, port, secure, requireTLS, user}`). Use somente quando o usuário pedir explicitamente para gerenciar a conta por aqui; o fluxo normal é conectar pela tela da extensão.
-19. **remove_account** — Remove uma conta cadastrada. Parâmetros: `accountId` (obrigatório; alias `id`). Confirme com o usuário antes de remover.
-20. **set_active_account** — Define a conta padrão usada nas operações. Parâmetros: `accountId` (obrigatório; alias `id`).
-21. **test_account** — Testa a conexão SMTP/IMAP sem salvar a conta. Parâmetros obrigatórios: `email`, `password`. Opcionais: `imap`, `smtp` (mesmo formato de `add_account`). Pelo mesmo motivo de `add_account`, prefira o teste pela interface da extensão e só use esta ferramenta a pedido explícito do usuário.
+18. **add_account** - Cadastra (ou atualiza, com `id`) uma conta SMTP/IMAP. Parâmetros obrigatórios: `email`, `password`. Opcionais: `provider` (detectado pelo domínio se omitido), `id`, `name`, `rememberPassword`, `allowPrivateHost` (opt-in explícito para servidor loopback/privado/link-local; padrão false), `imap` (`{host, port, secure, user}`), `smtp` (`{host, port, secure, requireTLS, user}`). Portas devem ser inteiras entre 1 e 65535; em SMTP sem `secure`, `requireTLS` é true por padrão. Use somente quando o usuário pedir explicitamente para gerenciar a conta por aqui; o fluxo normal é conectar pela tela da extensão.
+19. **remove_account** - Remove uma conta cadastrada. Parâmetros: `accountId` (obrigatório; alias `id`). Confirme com o usuário antes de remover.
+20. **set_active_account** - Define a conta padrão usada nas operações. Parâmetros: `accountId` (obrigatório; alias `id`).
+21. **test_account** - Testa a conexão SMTP/IMAP sem salvar a conta. Parâmetros obrigatórios: `email`, `password`. Opcionais: `provider` (preset detectado pelo domínio se omitido), `allowPrivateHost`, `imap`, `smtp` (mesmo formato de `add_account`, com presets do provedor aplicados). Pelo mesmo motivo de `add_account`, prefira o teste pela interface da extensão e só use esta ferramenta a pedido explícito do usuário.
 
 ### Boas Práticas
 

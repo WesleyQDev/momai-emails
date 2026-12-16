@@ -35,6 +35,9 @@ const originalEmailClient = {
   fetchMessages: emailClient.fetchMessages
 }
 
+const TEST_IMAP = { host: 'imap.example.com', port: 993, secure: true }
+const TEST_SMTP = { host: 'smtp.example.com', port: 465, secure: true }
+
 describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', () => {
   let tmpDir: string
   let restoreKeychain: (() => void) | null = null
@@ -73,7 +76,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
     expect(manager.isAccountsLoaded()).toBe(false)
     expect(manager.getAccountsLoadError()).toBeTruthy()
 
-    const res = await manager.addOrUpdateAccount({ email: 'new@example.com', password: 'pw' })
+    const res = await manager.addOrUpdateAccount({ email: 'new@example.com', password: 'pw', imap: TEST_IMAP, smtp: TEST_SMTP })
     expect(res.ok).toBe(false)
     expect(res.persisted).toBe(false)
     expect(manager.getAccountForTool('new@example.com')).toBeNull()
@@ -84,7 +87,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
     useFakeKeychain()
     const storage = memoryStorage()
     const seed = new AccountManager(tmpDir, { storage, avatarFetcher: null })
-    const seeded = await seed.addOrUpdateAccount({ email: 'old@example.com', password: 'oldpass' })
+    const seeded = await seed.addOrUpdateAccount({ email: 'old@example.com', password: 'oldpass', imap: TEST_IMAP, smtp: TEST_SMTP })
     expect(seeded.ok).toBe(true)
     expect(seeded.persisted).toBe(true)
 
@@ -102,7 +105,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
       delete: storage.delete
     }
     const manager = new AccountManager(tmpDir, { storage: slowStorage, avatarFetcher: null })
-    const addPromise = manager.addOrUpdateAccount({ email: 'new@example.com', password: 'newpass' })
+    const addPromise = manager.addOrUpdateAccount({ email: 'new@example.com', password: 'newpass', imap: TEST_IMAP, smtp: TEST_SMTP })
     await Promise.resolve()
     release()
     const res = await addPromise
@@ -121,7 +124,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
     const manager = new AccountManager(tmpDir, { storage, avatarFetcher: null })
     expect(await manager.ensureAccountsLoaded()).toBe(true)
     expect(manager.isAccountsLoaded()).toBe(true)
-    const res = await manager.addOrUpdateAccount({ email: 'first@example.com', password: 'pw' })
+    const res = await manager.addOrUpdateAccount({ email: 'first@example.com', password: 'pw', imap: TEST_IMAP, smtp: TEST_SMTP })
     expect(res.ok).toBe(true)
     expect(res.persisted).toBe(true)
     expect(manager.getPublicAccounts()).toHaveLength(1)
@@ -207,7 +210,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
   it('reports persistence failure on add without leaving an in-memory-only account', async () => {
     const storage = memoryStorage()
     const manager = new AccountManager(tmpDir, { storage, avatarFetcher: null })
-    const res = await manager.addOrUpdateAccount({ email: 'nosave@example.com', password: 'pw' })
+    const res = await manager.addOrUpdateAccount({ email: 'nosave@example.com', password: 'pw', imap: TEST_IMAP, smtp: TEST_SMTP })
     expect(res.ok).toBe(false)
     expect(res.persisted).toBe(false)
     expect(res.error).toBeTruthy()

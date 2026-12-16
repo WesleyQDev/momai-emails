@@ -60,9 +60,9 @@ export const emailApi = {
     ),
   readEmail: (messageId: string, folder = 'INBOX', accountId?: string, markRead = true) =>
     executeCommand<{ ok: boolean; email: any }>('read_email', { messageId, folder, accountId, markRead }, 20000),
-  openAttachment: (data: { messageId: string | number; filename?: string; part?: string; folder?: string; accountId?: string }) =>
+  openAttachment: (data: { messageId: string | number; filename?: string; folder?: string; accountId?: string }) =>
     executeCommand<{ ok: boolean; path?: string; filename?: string; error?: string }>('open_attachment', data, 60000),
-  saveAttachment: (data: { messageId: string | number; filename?: string; part?: string; folder?: string; accountId?: string }) =>
+  saveAttachment: (data: { messageId: string | number; filename?: string; folder?: string; accountId?: string }) =>
     executeCommand<{ ok: boolean; savedPath?: string; filename?: string; cancelled?: boolean; error?: string }>('save_attachment', data, 120000),
   getAttachmentPreview: (data: { messageId: string | number; filename?: string; folder?: string; accountId?: string }) =>
     executeCommand<{ ok: boolean; previewDataUrl?: string; filePath?: string; error?: string }>('get_attachment_preview', data, 30000),

@@ -8,6 +8,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const net = require('node:net')
 const { execFile } = require('node:child_process')
 const { ImapFlow } = require('imapflow')
 const nodemailer = require('nodemailer')
@@ -60,6 +61,542 @@ function getMessageCacheDir(account: any, folder: string, uid: string | number):
   const folderKey = sanitizeCacheSegment(folder || 'inbox') || 'inbox'
   const uidKey = sanitizeCacheSegment(uid) || 'unknown'
   return path.join(getAttachmentsBaseDir(), accountKey, folderKey, uidKey)
+}
+
+// ---------------------------------------------------------------------------
+// Message identifier resolution (BE-06 / MD-04)
+// ---------------------------------------------------------------------------
+
+/**
+ * Parses a strict positive IMAP UID. Unlike parseInt(), values such as
+ * "123abc" are rejected instead of silently becoming 123.
+ */
+function parseUidIdentifier(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null
+  }
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!/^[1-9]\d*$/.test(trimmed)) return null
+  const numeric = Number(trimmed)
+  return Number.isSafeInteger(numeric) && numeric > 0 ? numeric : null
+}
+
+/**
+ * Resolves a tool identifier to a real IMAP UID inside an already locked
+ * mailbox. A strict positive integer is treated as a UID; any other
+ * non-empty string is resolved by the RFC Message-ID header.
+ */
+async function resolveUidInMailbox(
+  client: any,
+  identifier: string | number,
+  timeoutLabel = 'mensagem'
+): Promise<number | null> {
+  const numeric = parseUidIdentifier(identifier)
+  if (numeric !== null) return numeric
+  if (typeof identifier !== 'string') return null
+  const header = identifier.trim()
+  if (!header || header === 'undefined' || header === 'null') return null
+  const found: any = await withTimeout<any>(
+    client.search({ header: ['message-id', header] }, { uid: true }),
+    IMAP_OPERATION_TIMEOUT_MS,
+    `Timeout ao buscar ${timeoutLabel} com ID ${header}`
+  )
+  if (!Array.isArray(found) || found.length === 0) return null
+  const uid = Number(found[0])
+  return Number.isSafeInteger(uid) && uid > 0 ? uid : null
+}
+
+// ---------------------------------------------------------------------------
+// Outgoing attachment safety (BE-01 / MD-06)
+// ---------------------------------------------------------------------------
+
+function isPathInsideDirectory(candidate: string, base: string): boolean {
+  const resolvedBase = path.resolve(base)
+  const resolvedCandidate = path.resolve(candidate)
+  const relative = path.relative(resolvedBase, resolvedCandidate)
+  if (!relative) return false
+  if (relative.startsWith('..') || path.isAbsolute(relative)) return false
+  return true
+}
+
+/**
+ * Resolves a path/localPath attachment source and only accepts regular files
+ * inside the extension's attachment cache. Arbitrary local paths are refused
+ * so a model or prompt-injected tool call cannot exfiltrate local files.
+ */
+function resolveSafeAttachmentPath(att: any): { ok: boolean; path?: string; error?: string } {
+  const raw = att?.path || att?.localPath
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return { ok: false, error: 'Caminho de anexo vazio.' }
+  }
+  const candidate = raw.trim()
+  if (candidate.includes('\0')) {
+    return { ok: false, error: 'Caminho de anexo inválido.' }
+  }
+  const baseDir = getAttachmentsBaseDir()
+  if (!isPathInsideDirectory(candidate, baseDir)) {
+    return {
+      ok: false,
+      error: 'Anexos por caminho local só são permitidos dentro do cache de anexos da extensão; use content/base64Data.'
+    }
+  }
+  let resolvedBase = path.resolve(baseDir)
+  let resolvedCandidate = path.resolve(candidate)
+  try {
+    resolvedBase = fs.realpathSync(resolvedBase)
+  } catch {
+    // The cache directory may not exist yet; the lexical containment check
+    // above still applies to the resolved path below.
+  }
+  try {
+    resolvedCandidate = fs.realpathSync(resolvedCandidate)
+  } catch {
+    // A missing file will be reported below; also reject dangling paths.
+    return { ok: false, error: 'Arquivo de anexo não encontrado no cache de anexos.' }
+  }
+  if (!isPathInsideDirectory(resolvedCandidate, resolvedBase)) {
+    return {
+      ok: false,
+      error: 'Anexos por caminho local só são permitidos dentro do cache de anexos da extensão; use content/base64Data.'
+    }
+  }
+  try {
+    if (!fs.statSync(resolvedCandidate).isFile()) {
+      return { ok: false, error: 'Caminho de anexo não aponta para um arquivo.' }
+    }
+  } catch {
+    return { ok: false, error: 'Arquivo de anexo não encontrado no cache de anexos.' }
+  }
+  return { ok: true, path: resolvedCandidate }
+}
+
+/**
+ * Normalizes outgoing attachments for both sendEmail and saveDraft so the
+ * precedence (content, base64Data, safe cached path) and validation never
+ * drift between the two paths.
+ */
+function prepareOutgoingAttachments(
+  attachments: any
+): { ok: boolean; items?: any[]; error?: string } {
+  if (attachments === undefined || attachments === null) return { ok: true, items: [] }
+  if (!Array.isArray(attachments)) {
+    return { ok: false, error: 'Anexos devem ser uma lista.' }
+  }
+  const items: any[] = []
+  for (let index = 0; index < attachments.length; index++) {
+    const att = attachments[index]
+    if (!att || typeof att !== 'object' || Array.isArray(att)) {
+      return { ok: false, error: `Anexo ${index + 1} inválido.` }
+    }
+    const rawFilename = typeof att.filename === 'string' ? att.filename.trim() : ''
+    const filename = rawFilename ? path.basename(rawFilename) || 'anexo' : 'anexo'
+    const item: any = { filename }
+    if (typeof att.contentType === 'string' && att.contentType.trim()) {
+      item.contentType = att.contentType.trim()
+    }
+    const decodeBase64 = (value: string): string => {
+      const raw = value.includes(';base64,') ? value.split(';base64,').pop() || '' : value
+      return raw
+    }
+    if (typeof att.content === 'string' && att.content.length > 0) {
+      item.content = Buffer.from(decodeBase64(att.content), 'base64')
+    } else if (typeof att.base64Data === 'string' && att.base64Data.length > 0) {
+      item.content = Buffer.from(decodeBase64(att.base64Data), 'base64')
+    } else if (att.path !== undefined || att.localPath !== undefined) {
+      const resolved = resolveSafeAttachmentPath(att)
+      if (!resolved.ok) {
+        return { ok: false, error: `Anexo "${filename}": ${resolved.error}` }
+      }
+      item.path = resolved.path
+    } else {
+      return { ok: false, error: `Anexo "${filename}" sem conteúdo (use content ou base64Data).` }
+    }
+    const cid = att.cid || att.contentId
+    if (typeof cid === 'string' && cid.trim()) item.cid = cid.trim()
+    items.push(item)
+  }
+  return { ok: true, items }
+}
+
+// Extensions that execute code or open scripts when handed to the default app.
+const BLOCKED_OPEN_EXTENSIONS = new Set([
+  'exe', 'com', 'scr', 'pif', 'bat', 'cmd', 'ps1', 'psm1', 'psd1', 'vbs', 'vbe',
+  'js', 'jse', 'mjs', 'cjs', 'wsf', 'wsh', 'hta', 'msi', 'msp', 'cpl', 'jar',
+  'lnk', 'reg', 'scf', 'inf', 'url', 'sh', 'bash', 'zsh', 'ksh', 'py', 'pyw',
+  'rb', 'pl', 'php', 'app', 'command', 'workflow', 'action', 'desktop', 'gadget'
+])
+
+function getOpenExtension(filePath: string): string {
+  const base = path.basename(String(filePath || '').trim()).toLowerCase().replace(/[. ]+$/g, '')
+  const dot = base.lastIndexOf('.')
+  return dot >= 0 ? base.slice(dot + 1) : ''
+}
+
+function isBlockedAttachmentExtension(filePath: string): boolean {
+  return BLOCKED_OPEN_EXTENSIONS.has(getOpenExtension(filePath))
+}
+
+function findAttachmentForFilename(attachments: any, filename?: string): any | null {
+  if (!Array.isArray(attachments) || attachments.length === 0) return null
+  if (filename === undefined || filename === null || String(filename).trim() === '') {
+    return attachments[0] || null
+  }
+  const wanted = path.basename(String(filename).trim()).toLowerCase()
+  if (!wanted) return null
+  return (
+    attachments.find((att: any) => {
+      const name = path.basename(String(att?.filename || 'anexo')).toLowerCase()
+      return name === wanted
+    }) || null
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Transport host/port validation (BE-13)
+// ---------------------------------------------------------------------------
+
+function normalizeHostForCheck(host: unknown): string {
+  let value = typeof host === 'string' ? host.trim() : ''
+  if (value.startsWith('[') && value.endsWith(']')) value = value.slice(1, -1)
+  return value
+}
+
+function isValidHostname(host: string): boolean {
+  if (!host || host.length > 253) return false
+  const trimmed = host.endsWith('.') ? host.slice(0, -1) : host
+  if (!trimmed) return false
+  return trimmed.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+}
+
+function isPrivateOrLocalHost(host: unknown): boolean {
+  const value = normalizeHostForCheck(host).toLowerCase()
+  if (!value) return false
+  if (value === 'localhost' || value.endsWith('.localhost') || value.endsWith('.local')) return true
+  const family = net.isIP(value)
+  if (family === 4) {
+    const parts = value.split('.').map((part) => Number(part))
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true
+    const [a, b] = parts
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+    return false
+  }
+  if (family === 6) {
+    if (value === '::1' || value === '::') return true
+    if (value.startsWith('fc') || value.startsWith('fd')) return true
+    if (value.startsWith('fe8') || value.startsWith('fe9') || value.startsWith('fea') || value.startsWith('feb')) return true
+    const mapped = value.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+    if (mapped) return isPrivateOrLocalHost(mapped[1])
+    return false
+  }
+  return false
+}
+
+function validatePortValue(port: unknown, fallback: number, label: string): number {
+  if (port === undefined || port === null || port === '') return fallback
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Porta ${label} inválida: use um número inteiro entre 1 e 65535.`)
+  }
+  return port
+}
+
+/**
+ * Validates a merged IMAP/SMTP configuration. Returns a clear error string or
+ * null when valid. Private/loopback/link-local hosts require explicit opt-in.
+ */
+function validateMailServerConfig(
+  protocol: 'IMAP' | 'SMTP',
+  config: any,
+  options: { allowPrivateHost?: boolean } = {}
+): string | null {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    return `Configuração ${protocol} inválida.`
+  }
+  const host = normalizeHostForCheck(config.host)
+  if (!host) return `Informe o servidor ${protocol}.`
+  if (/[\s/\\@]/.test(host)) return `Servidor ${protocol} inválido.`
+  if (net.isIP(host) === 0 && !isValidHostname(host)) {
+    return `Servidor ${protocol} inválido.`
+  }
+  if (config.port !== undefined) {
+    if (typeof config.port !== 'number' || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535) {
+      return `Porta ${protocol} inválida: use um número inteiro entre 1 e 65535.`
+    }
+  }
+  if (config.secure !== undefined && typeof config.secure !== 'boolean') {
+    return `Campo secure ${protocol} deve ser booleano.`
+  }
+  if (config.requireTLS !== undefined && typeof config.requireTLS !== 'boolean') {
+    return `Campo requireTLS ${protocol} deve ser booleano.`
+  }
+  if (config.user !== undefined && typeof config.user !== 'string') {
+    return `Usuário ${protocol} inválido.`
+  }
+  if (!options.allowPrivateHost && isPrivateOrLocalHost(host)) {
+    return `Servidor ${protocol} "${host}" é loopback/privado/link-local; habilite allowPrivateHost explicitamente se for intencional.`
+  }
+  return null
+}
+
+// ---------------------------------------------------------------------------
+// Backend HTML sanitizer (BE-15)
+// The worker has no DOM, so this is a conservative tokenizer/allowlist pass.
+// It mirrors the forbid-list used by src/services/sanitize-html.ts and runs
+// before HTML is returned by read_email or written to the message cache.
+// ---------------------------------------------------------------------------
+
+const HTML_DROP_WITH_CONTENT = new Set([
+  'script', 'iframe', 'object', 'embed', 'applet', 'form', 'template', 'svg',
+  'math', 'noscript', 'textarea', 'title', 'xmp', 'plaintext', 'frame', 'frameset'
+])
+const HTML_FORBIDDEN_TAGS = new Set([
+  ...HTML_DROP_WITH_CONTENT, 'base', 'meta', 'link', 'input', 'button', 'select',
+  'option', 'optgroup', 'param', 'source', 'track'
+])
+const HTML_VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta',
+  'param', 'source', 'track', 'wbr'
+])
+const HTML_FORBIDDEN_ATTRS = new Set([
+  'srcdoc', 'formaction', 'action', 'method', 'ping', 'srcset', 'dynsrc', 'lowsrc',
+  'xlink:href', 'xmlns', 'http-equiv', 'contenteditable'
+])
+const HTML_URL_ATTRS = new Set(['href', 'src', 'background', 'poster', 'cite', 'longdesc', 'usemap', 'data'])
+
+function escapeHtmlText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function escapeHtmlAttr(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function decodeEntitiesForScheme(value: string): string {
+  let out = String(value || '')
+  out = out.replace(/&#x([0-9a-f]+);?/gi, (_m, hex) => {
+    const code = parseInt(hex, 16)
+    return Number.isFinite(code) ? String.fromCodePoint(code) : ''
+  })
+  out = out.replace(/&#(\d+);?/g, (_m, dec) => {
+    const code = parseInt(dec, 10)
+    return Number.isFinite(code) ? String.fromCodePoint(code) : ''
+  })
+  return out
+    .replace(/&colon;?/gi, ':')
+    .replace(/&tab;?/gi, '\t')
+    .replace(/&newline;?/gi, '\n')
+    .replace(/&amp;?/gi, '&')
+    .replace(/&quot;?/gi, '"')
+    .replace(/&apos;?|&#39;?/gi, "'")
+    .replace(/&lt;?/gi, '<')
+    .replace(/&gt;?/gi, '>')
+}
+
+function hasUnsafeUrlScheme(value: string): boolean {
+  let decoded = decodeEntitiesForScheme(value)
+  // Some browsers ignore control characters / whitespace inside schemes.
+  decoded = decoded.replace(/[\u0000-\u0020\u007f-\u009f\u200b-\u200f\ufeff]/g, '').toLowerCase()
+  if (!decoded) return false
+  if (/^(javascript|vbscript|file):/.test(decoded)) return true
+  if (decoded.startsWith('data:')) {
+    return !/^data:image\/(png|jpe?g|gif|webp|bmp);base64,/.test(decoded)
+  }
+  const scheme = decoded.match(/^([a-z][a-z0-9+.-]*):/)
+  if (scheme) return !['http', 'https', 'mailto', 'tel', 'cid'].includes(scheme[1])
+  return false
+}
+
+function sanitizeCssText(css: string): string {
+  return String(css || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/expression\s*\(/gi, '(')
+    .replace(/@import\b[^;]*;?/gi, '')
+    .replace(/(?:behavior|-moz-binding)\s*:[^;}]*/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .replace(/vbscript\s*:/gi, '')
+    .replace(/url\s*\(\s*(['"]?)\s*(?!data:image\/|https?:\/\/|cid:)[^)]*\)/gi, 'url("")')
+}
+
+function sanitizeStyleAttr(value: string): string {
+  return sanitizeCssText(value)
+}
+
+function sanitizeHtmlAttributes(rawAttrs: Array<{ name: string; value: string | null }>): string {
+  let out = ''
+  for (const attr of rawAttrs) {
+    const originalName = String(attr.name || '')
+    const name = originalName.toLowerCase()
+    if (!/^[a-z_:][a-z0-9_:.-]*$/i.test(originalName)) continue
+    if (name.startsWith('on')) continue
+    if (HTML_FORBIDDEN_ATTRS.has(name)) continue
+    if (attr.value === null) {
+      out += ` ${name}`
+      continue
+    }
+    let value = attr.value
+    if (name === 'style') {
+      value = sanitizeStyleAttr(value)
+    } else if (HTML_URL_ATTRS.has(name)) {
+      if (hasUnsafeUrlScheme(value)) continue
+    }
+    out += ` ${name}="${escapeHtmlAttr(value)}"`
+  }
+  return out
+}
+
+function sanitizeEmailHtmlForStorage(rawHtml: unknown): string {
+  if (rawHtml === undefined || rawHtml === null) return ''
+  const input = String(rawHtml)
+  if (!input) return ''
+  let out = ''
+  let i = 0
+  const len = input.length
+
+  while (i < len) {
+    const lt = input.indexOf('<', i)
+    if (lt === -1) {
+      out += input.slice(i)
+      break
+    }
+    if (lt > i) out += input.slice(i, lt)
+
+    if (input.startsWith('<!--', lt)) {
+      const end = input.indexOf('-->', lt + 4)
+      if (end === -1) break
+      i = end + 3
+      continue
+    }
+    if (input[lt + 1] === '!' || input[lt + 1] === '?') {
+      const end = input.indexOf('>', lt + 2)
+      if (end === -1) break
+      i = end + 1
+      continue
+    }
+
+    const closing = input[lt + 1] === '/'
+    let j = lt + (closing ? 2 : 1)
+    while (j < len && /\s/.test(input[j])) j++
+    const nameStart = j
+    while (j < len && /[a-zA-Z0-9:-]/.test(input[j])) j++
+    const tagName = input.slice(nameStart, j).toLowerCase()
+    if (!tagName || !/^[a-z][a-z0-9:-]*$/.test(tagName)) {
+      out += '&lt;'
+      i = lt + 1
+      continue
+    }
+
+    if (closing) {
+      const end = input.indexOf('>', j)
+      if (end === -1) break
+      i = end + 1
+      if (HTML_FORBIDDEN_TAGS.has(tagName) || HTML_VOID_TAGS.has(tagName)) continue
+      out += `</${tagName}>`
+      continue
+    }
+
+    let k = j
+    const attrs: Array<{ name: string; value: string | null }> = []
+    let selfClosing = false
+    let malformed = false
+    while (k < len) {
+      while (k < len && /\s/.test(input[k])) k++
+      if (k >= len) {
+        malformed = true
+        break
+      }
+      if (input[k] === '>') {
+        k++
+        break
+      }
+      if (input[k] === '/' && input[k + 1] === '>') {
+        selfClosing = true
+        k += 2
+        break
+      }
+      if (input[k] === '/') {
+        k++
+        continue
+      }
+      const attrStart = k
+      while (k < len && !/[\s=/>]/.test(input[k])) k++
+      const attrName = input.slice(attrStart, k)
+      if (!attrName) {
+        k++
+        continue
+      }
+      while (k < len && /\s/.test(input[k])) k++
+      let attrValue: string | null = null
+      if (input[k] === '=') {
+        k++
+        while (k < len && /\s/.test(input[k])) k++
+        if (input[k] === '"' || input[k] === "'") {
+          const quote = input[k]
+          k++
+          const valueStart = k
+          const close = input.indexOf(quote, k)
+          if (close === -1) {
+            malformed = true
+            k = len
+            break
+          }
+          attrValue = input.slice(valueStart, close)
+          k = close + 1
+        } else {
+          const valueStart = k
+          while (k < len && !/[\s>]/.test(input[k])) k++
+          attrValue = input.slice(valueStart, k)
+        }
+      }
+      attrs.push({ name: attrName, value: attrValue })
+    }
+    if (malformed) break
+    i = k
+
+    if (HTML_FORBIDDEN_TAGS.has(tagName)) {
+      if (HTML_DROP_WITH_CONTENT.has(tagName) && !selfClosing) {
+        const closeRe = new RegExp(`</\\s*${tagName}\\s*>`, 'i')
+        const rest = input.slice(i)
+        const match = closeRe.exec(rest)
+        if (match) i += match.index + match[0].length
+        else i = len
+      }
+      continue
+    }
+
+    if (tagName === 'style') {
+      if (selfClosing) {
+        out += `<style${sanitizeHtmlAttributes(attrs)}></style>`
+        continue
+      }
+      const rest = input.slice(i)
+      const closeMatch = /<\/\s*style\s*>/i.exec(rest)
+      if (!closeMatch) {
+        i = len
+        out += `<style${sanitizeHtmlAttributes(attrs)}>${sanitizeCssText(rest)}</style>`
+        continue
+      }
+      const css = rest.slice(0, closeMatch.index)
+      i += closeMatch.index + closeMatch[0].length
+      out += `<style${sanitizeHtmlAttributes(attrs)}>${sanitizeCssText(css)}</style>`
+      continue
+    }
+
+    const attrOut = sanitizeHtmlAttributes(attrs)
+    if (HTML_VOID_TAGS.has(tagName)) {
+      out += `<${tagName}${attrOut}>`
+    } else {
+      out += `<${tagName}${attrOut}${selfClosing ? ' /' : ''}>`
+    }
+  }
+  return out
 }
 
 /**
@@ -253,7 +790,7 @@ function buildImapClientOptions(account: any) {
   const secure = Boolean(account.imap?.secure)
   return {
     host: account.imap?.host || '',
-    port: account.imap?.port || 993,
+    port: validatePortValue(account.imap?.port, 993, 'IMAP'),
     secure,
     auth: {
       user: account.imap?.user || account.email,
@@ -294,11 +831,16 @@ function createImapClient(account: any, logger = false) {
  * rejectUnauthorized override and STARTTLS required on non-secure ports.
  */
 function buildSmtpTransportOptions(account: any) {
+  const secure = Boolean(account.smtp?.secure)
+  // STARTTLS is required by default on plaintext SMTP (secure:false). An
+  // explicit requireTLS:false remains the documented opt-out for legacy
+  // servers that cannot negotiate TLS.
+  const requireTLS = secure ? account.smtp?.requireTLS === true : account.smtp?.requireTLS !== false
   return {
-    host: account.smtp.host,
-    port: account.smtp.port,
-    secure: Boolean(account.smtp?.secure),
-    requireTLS: account.smtp?.requireTLS === true,
+    host: account.smtp?.host,
+    port: validatePortValue(account.smtp?.port, 587, 'SMTP'),
+    secure,
+    requireTLS,
     auth: {
       user: account.smtp?.user || account.email,
       pass: account.password || ''
@@ -511,6 +1053,11 @@ async function testAccountConnection(account: any): Promise<ConnectionTestResult
   let imapOk = false
   let smtpOk = false
   let errorMsg = ''
+  const allowPrivateHost = account?.allowPrivateHost === true
+  const imapError = validateMailServerConfig('IMAP', account?.imap, { allowPrivateHost })
+  if (imapError) return { ok: false, imapOk: false, smtpOk: false, error: imapError }
+  const smtpError = validateMailServerConfig('SMTP', account?.smtp, { allowPrivateHost })
+  if (smtpError) return { ok: false, imapOk: false, smtpOk: false, error: smtpError }
 
   // 1. Test IMAP
   const client = createImapClient(account)
@@ -1397,17 +1944,24 @@ function warmDocumentThumbnail(filePath: string): void {
 /**
  * Fetch full message details including parsed body (HTML/Text) and attachments.
  */
+function sanitizeCachedMessage(cached: any): any {
+  if (cached && typeof cached === 'object' && typeof cached.html === 'string') {
+    cached.html = sanitizeEmailHtmlForStorage(cached.html) || undefined
+  }
+  return cached
+}
+
 async function fetchFullMessage(account: any, uidOrMessageId: string | number, folder = 'INBOX') {
-  const targetUidNum = typeof uidOrMessageId === 'number' ? uidOrMessageId : parseInt(String(uidOrMessageId), 10)
+  const targetUidNum = parseUidIdentifier(uidOrMessageId)
 
   // 0ms Disk Cache: If message was parsed and cached before, return immediately without network overhead
-  if (!isNaN(targetUidNum)) {
+  if (targetUidNum !== null) {
     const quickMetaFile = path.join(getMessageCacheDir(account, folder, targetUidNum), 'message_parsed.json')
     if (fs.existsSync(quickMetaFile)) {
       try {
         const cachedJson = JSON.parse(fs.readFileSync(quickMetaFile, 'utf8'))
         if (cachedJson && cachedJson.id) {
-          return cachedJson
+          return sanitizeCachedMessage(cachedJson)
         }
       } catch {}
     }
@@ -1429,18 +1983,8 @@ async function fetchFullMessage(account: any, uidOrMessageId: string | number, f
     return null
   }
   try {
-    const targetUid = typeof uidOrMessageId === 'number' ? uidOrMessageId : parseInt(uidOrMessageId, 10)
-    let resolvedUid = targetUid
-
-    if (isNaN(resolvedUid)) {
-      const found: any = await withTimeout<any>(
-        client.search({ header: ['message-id', uidOrMessageId] }, { uid: true }),
-        IMAP_OPERATION_TIMEOUT_MS,
-        `Timeout ao buscar mensagem com ID ${uidOrMessageId}`
-      )
-      if (found && found.length > 0) resolvedUid = found[0]
-      else return null
-    }
+    const resolvedUid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
+    if (resolvedUid === null) return null
 
     const cacheBaseDir = getMessageCacheDir(account, folder, resolvedUid)
     const metaFile = path.join(cacheBaseDir, 'message_parsed.json')
@@ -1448,7 +1992,7 @@ async function fetchFullMessage(account: any, uidOrMessageId: string | number, f
       try {
         const cachedJson = JSON.parse(fs.readFileSync(metaFile, 'utf8'))
         if (cachedJson && cachedJson.id) {
-          return cachedJson
+          return sanitizeCachedMessage(cachedJson)
         }
       } catch {}
     }
@@ -1539,6 +2083,8 @@ async function fetchFullMessage(account: any, uidOrMessageId: string | number, f
       })
     }
 
+    const rawHtml = parsed.html || (parsed.textAsHtml ? parsed.textAsHtml : undefined)
+    const safeHtml = rawHtml ? sanitizeEmailHtmlForStorage(rawHtml) : undefined
     const resultEmail = {
       id: String(resolvedUid),
       uid: resolvedUid,
@@ -1556,7 +2102,7 @@ async function fetchFullMessage(account: any, uidOrMessageId: string | number, f
       starred: isStarred,
       snippet: (parsed.text || '').slice(0, 150).replace(/\s+/g, ' ').trim(),
       text: parsed.text || '',
-      html: parsed.html || (parsed.textAsHtml ? parsed.textAsHtml : undefined),
+      html: safeHtml || undefined,
       hasAttachments: attachments.length > 0,
       attachments
     }
@@ -1686,6 +2232,10 @@ async function searchMessages(
  * Send an email via SMTP.
  */
 async function sendEmail(account: any, payload: any) {
+  const preparedAttachments = prepareOutgoingAttachments(payload?.attachments)
+  if (!preparedAttachments.ok) {
+    return { ok: false, error: preparedAttachments.error }
+  }
   const transporter = createSmtpTransporter(account)
   try {
     const fromAddress = account.name ? `"${account.name}" <${account.email}>` : account.email
@@ -1709,28 +2259,8 @@ async function sendEmail(account: any, payload: any) {
       mailOptions.references = payload.references || payload.inReplyTo
     }
 
-    if (Array.isArray(payload.attachments) && payload.attachments.length > 0) {
-      mailOptions.attachments = payload.attachments.map((att: any) => {
-        const item: any = {
-          filename: att.filename || 'anexo'
-        }
-        if (att.contentType) item.contentType = att.contentType
-        if (att.content) {
-          const raw = typeof att.content === 'string' && att.content.includes(';base64,')
-            ? att.content.split(';base64,')[1]
-            : att.content
-          item.content = Buffer.from(raw, 'base64')
-        } else if (att.base64Data) {
-          const raw = typeof att.base64Data === 'string' && att.base64Data.includes(';base64,')
-            ? att.base64Data.split(';base64,')[1]
-            : att.base64Data
-          item.content = Buffer.from(raw, 'base64')
-        } else if (att.path || att.localPath) {
-          item.path = att.path || att.localPath
-        }
-        if (att.cid || att.contentId) item.cid = att.cid || att.contentId
-        return item
-      })
+    if (preparedAttachments.items && preparedAttachments.items.length > 0) {
+      mailOptions.attachments = preparedAttachments.items
     }
 
     const info = await transporter.sendMail(mailOptions)
@@ -1831,6 +2361,10 @@ async function saveDraft(account: any, payload: any) {
   if (!hasSaveDraftContent(payload)) {
     return { ok: false, error: 'Empty draft' }
   }
+  const preparedAttachments = prepareOutgoingAttachments(payload?.attachments)
+  if (!preparedAttachments.ok) {
+    return { ok: false, error: preparedAttachments.error }
+  }
   const resolved = await resolveDraftsFolder(account, payload?.draftFolder)
   const draftsFolder = resolved.path
   if (!resolved.knownExists) {
@@ -1861,27 +2395,8 @@ async function saveDraft(account: any, payload: any) {
       draftOptions.inReplyTo = payload.inReplyTo
       draftOptions.references = payload.references || payload.inReplyTo
     }
-    if (Array.isArray(payload.attachments) && payload.attachments.length > 0) {
-      draftOptions.attachments = payload.attachments.map((att: any) => {
-        const item: any = { filename: att.filename || 'anexo' }
-        if (att.contentType) item.contentType = att.contentType
-        if (att.base64Data) {
-          const raw = typeof att.base64Data === 'string' && att.base64Data.includes(';base64,')
-            ? att.base64Data.split(';base64,')[1]
-            : att.base64Data
-          item.content = Buffer.from(raw, 'base64')
-        } else if (att.content) {
-          const raw = typeof att.content === 'string' && att.content.includes(';base64,')
-            ? att.content.split(';base64,')[1]
-            : att.content
-          item.content = Buffer.from(raw, 'base64')
-        } else if (att.path || att.localPath) {
-          item.path = att.path || att.localPath
-        }
-        if (att.cid || att.contentId) item.cid = att.cid || att.contentId
-        return item
-      }).filter((item: any) => item.content || item.path)
-      if (draftOptions.attachments.length === 0) delete draftOptions.attachments
+    if (preparedAttachments.items && preparedAttachments.items.length > 0) {
+      draftOptions.attachments = preparedAttachments.items
     }
     const raw = await draftTransporter.sendMail(draftOptions)
     const rawContent = (raw as any)?.message
@@ -1918,7 +2433,7 @@ async function saveDraft(account: any, payload: any) {
 /**
  * Mark a message as read or unread.
  */
-async function setMessageReadStatus(account: any, uid: number, read: boolean, folder = 'INBOX') {
+async function setMessageReadStatus(account: any, uidOrMessageId: string | number, read: boolean, folder = 'INBOX') {
   let client: any
   try {
     client = await getConnectedImapClient(account)
@@ -1929,6 +2444,8 @@ async function setMessageReadStatus(account: any, uid: number, read: boolean, fo
   let lock: any = null
   try {
     lock = await client.getMailboxLock(folder)
+    const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
+    if (uid === null) return false
     if (read) {
       await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true })
     } else {
@@ -1948,7 +2465,7 @@ async function setMessageReadStatus(account: any, uid: number, read: boolean, fo
 /**
  * Toggle starred flag on a message.
  */
-async function setMessageStarredStatus(account: any, uid: number, starred: boolean, folder = 'INBOX') {
+async function setMessageStarredStatus(account: any, uidOrMessageId: string | number, starred: boolean, folder = 'INBOX') {
   let client: any
   try {
     client = await getConnectedImapClient(account)
@@ -1959,6 +2476,8 @@ async function setMessageStarredStatus(account: any, uid: number, starred: boole
   let lock: any = null
   try {
     lock = await client.getMailboxLock(folder)
+    const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
+    if (uid === null) return false
     if (starred) {
       await client.messageFlagsAdd(uid, ['\\Flagged'], { uid: true })
     } else {
@@ -1978,7 +2497,7 @@ async function setMessageStarredStatus(account: any, uid: number, starred: boole
 /**
  * Delete a message.
  */
-async function deleteMessage(account: any, uid: number, folder = 'INBOX') {
+async function deleteMessage(account: any, uidOrMessageId: string | number, folder = 'INBOX') {
   let client: any
   try {
     client = await getConnectedImapClient(account)
@@ -1989,6 +2508,8 @@ async function deleteMessage(account: any, uid: number, folder = 'INBOX') {
   let lock: any = null
   try {
     lock = await client.getMailboxLock(folder)
+    const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
+    if (uid === null) return false
     const list = await client.list()
     const trashBox = list.find((m: any) => m.specialUse === '\\Trash' || m.path.toLowerCase().includes('trash') || m.path.toLowerCase().includes('lixeir'))
 
@@ -2027,7 +2548,7 @@ async function ensureMailboxExists(account: any, folderPath: string): Promise<vo
   } catch {}
 }
 
-async function moveMessage(account: any, uid: number, fromFolder: string, toFolder: string) {
+async function moveMessage(account: any, uidOrMessageId: string | number, fromFolder: string, toFolder: string) {
   let client: any
   try {
     client = await getConnectedImapClient(account)
@@ -2035,12 +2556,15 @@ async function moveMessage(account: any, uid: number, fromFolder: string, toFold
     releaseImapClient(account.id || account.email)
     throw new Error(formatImapError(err))
   }
+  let resolvedUid: number | null = null
   let lock: any = null
   try {
     lock = await client.getMailboxLock(fromFolder)
+    resolvedUid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
+    if (resolvedUid === null) return false
     try {
-      await client.messageMove(uid, toFolder, { uid: true })
-      invalidateMessageCache(account, fromFolder, uid)
+      await client.messageMove(resolvedUid, toFolder, { uid: true })
+      invalidateMessageCache(account, fromFolder, resolvedUid)
       return true
     } catch (moveErr: any) {
       const message = String(moveErr?.message || moveErr || '').toLowerCase()
@@ -2065,6 +2589,8 @@ async function moveMessage(account: any, uid: number, fromFolder: string, toFold
   let retryLock: any = null
   try {
     retryLock = await retryClient.getMailboxLock(fromFolder)
+    const uid = resolvedUid ?? (await resolveUidInMailbox(retryClient, uidOrMessageId, 'mensagem'))
+    if (uid === null) return false
     await retryClient.messageMove(uid, toFolder, { uid: true })
     invalidateMessageCache(account, fromFolder, uid)
     return true
@@ -2086,23 +2612,27 @@ async function downloadAttachmentToFile(
   account: any,
   uidOrMessageId: string | number,
   folder = 'INBOX',
-  filename?: string,
-  part?: string
+  filename?: string
 ): Promise<string | null> {
-  const resolvedUidStr = String(uidOrMessageId)
-  const cacheBaseDir = getMessageCacheDir(account, folder, resolvedUidStr)
+  const numericUid = parseUidIdentifier(uidOrMessageId)
+  const immediateCacheDir = numericUid !== null ? getMessageCacheDir(account, folder, numericUid) : null
 
-  try {
-    if (!fs.existsSync(cacheBaseDir)) fs.mkdirSync(cacheBaseDir, { recursive: true })
-  } catch {}
-
-  // Check if file is already cached
-  if (filename) {
-    const cleanName = path.basename(filename)
-    const cachedFile = path.join(cacheBaseDir, cleanName)
-    if (fs.existsSync(cachedFile)) {
-      const st = fs.statSync(cachedFile)
-      if (st.size > 0) return cachedFile
+  if (immediateCacheDir) {
+    try {
+      if (!fs.existsSync(immediateCacheDir)) fs.mkdirSync(immediateCacheDir, { recursive: true })
+    } catch {}
+    // Check if file is already cached
+    if (filename) {
+      const cleanName = path.basename(filename)
+      if (cleanName && cleanName !== 'message_parsed.json') {
+        const cachedFile = path.join(immediateCacheDir, cleanName)
+        if (fs.existsSync(cachedFile)) {
+          try {
+            const st = fs.statSync(cachedFile)
+            if (st.isFile() && st.size > 0) return cachedFile
+          } catch {}
+        }
+      }
     }
   }
 
@@ -2118,17 +2648,24 @@ async function downloadAttachmentToFile(
     const acquired = await acquireMailboxLock(account, client, folder)
     client = acquired.client
     lock = acquired.lock
-    const targetUid = typeof uidOrMessageId === 'number' ? uidOrMessageId : parseInt(String(uidOrMessageId), 10)
-    let resolvedUid = targetUid
+    const resolvedUid = await resolveUidInMailbox(client, uidOrMessageId, 'anexo')
+    if (resolvedUid === null) return null
 
-    if (isNaN(resolvedUid)) {
-      const found: any = await withTimeout<any>(
-        client.search({ header: ['message-id', uidOrMessageId] }, { uid: true }),
-        IMAP_OPERATION_TIMEOUT_MS,
-        `Timeout ao buscar anexo com message-id ${uidOrMessageId}`
-      )
-      if (found && found.length > 0) resolvedUid = found[0]
-      else return null
+    const cacheBaseDir = getMessageCacheDir(account, folder, resolvedUid)
+    try {
+      if (!fs.existsSync(cacheBaseDir)) fs.mkdirSync(cacheBaseDir, { recursive: true })
+    } catch {}
+    if (filename) {
+      const cleanName = path.basename(filename)
+      if (cleanName && cleanName !== 'message_parsed.json') {
+        const cachedFile = path.join(cacheBaseDir, cleanName)
+        if (fs.existsSync(cachedFile)) {
+          try {
+            const st = fs.statSync(cachedFile)
+            if (st.isFile() && st.size > 0) return cachedFile
+          } catch {}
+        }
+      }
     }
 
     const download: any = await withTimeout<any>(
@@ -2143,11 +2680,15 @@ async function downloadAttachmentToFile(
       IMAP_OPERATION_TIMEOUT_MS,
       `Timeout ao processar anexo UID ${resolvedUid}`
     )
-    let matchedPath: string | null = null
+    const parsedAttachments = Array.isArray(parsed.attachments) ? parsed.attachments : []
+    const selected = findAttachmentForFilename(parsedAttachments, filename)
+    // Never fall back to an unrelated attachment when the requested filename
+    // is missing: opening the wrong file could expose or execute something else.
+    if (!selected) return null
 
-    for (const att of parsed.attachments || []) {
+    for (const att of parsedAttachments) {
       const attName = att.filename || 'anexo'
-      const cleanAttName = path.basename(attName)
+      const cleanAttName = path.basename(attName) || 'anexo'
       const savePath = path.join(cacheBaseDir, cleanAttName)
       if (att.content && Buffer.isBuffer(att.content)) {
         fs.writeFileSync(savePath, att.content)
@@ -2157,21 +2698,11 @@ async function downloadAttachmentToFile(
       if (['.pdf', '.docx', '.doc', '.rtf', '.odt', '.xlsx', '.xls', '.csv'].includes(ext) && fs.existsSync(savePath)) {
         warmDocumentThumbnail(savePath)
       }
-
-      if (!matchedPath) {
-        if (!filename || cleanAttName.toLowerCase() === path.basename(filename).toLowerCase()) {
-          matchedPath = savePath
-        }
-      }
     }
 
-    if (!matchedPath && (parsed.attachments || []).length > 0) {
-      const firstAtt = parsed.attachments[0]
-      const firstPath = path.join(cacheBaseDir, path.basename(firstAtt.filename || 'anexo'))
-      if (fs.existsSync(firstPath)) matchedPath = firstPath
-    }
-
-    return matchedPath
+    const selectedName = path.basename(selected.filename || 'anexo') || 'anexo'
+    const selectedPath = path.join(cacheBaseDir, selectedName)
+    return fs.existsSync(selectedPath) ? selectedPath : null
   } catch (err: any) {
     releaseImapClient(account.id || account.email)
     return null
@@ -2189,6 +2720,12 @@ async function downloadAttachmentToFile(
 function openFileWithDefaultApp(filePath: string): Promise<{ ok: boolean; path?: string; error?: string }> {
   return new Promise((resolve) => {
     const normalized = path.resolve(String(filePath).trim())
+    if (isBlockedAttachmentExtension(normalized)) {
+      return resolve({
+        ok: false,
+        error: 'Por segurança, anexos executáveis ou scripts não podem ser abertos automaticamente.'
+      })
+    }
     if (!fs.existsSync(normalized)) {
       return resolve({ ok: false, error: 'Arquivo não encontrado no disco local.' })
     }
@@ -2287,6 +2824,15 @@ module.exports = {
   createSmtpTransporter,
   buildImapClientOptions,
   buildSmtpTransportOptions,
+  validateMailServerConfig,
+  isPrivateOrLocalHost,
+  parseUidIdentifier,
+  resolveUidInMailbox,
+  resolveSafeAttachmentPath,
+  prepareOutgoingAttachments,
+  isBlockedAttachmentExtension,
+  findAttachmentForFilename,
+  sanitizeEmailHtmlForStorage,
   getConnectedImapClient,
   releaseImapClient,
   releaseAllImapClients,
