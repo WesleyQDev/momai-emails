@@ -52,6 +52,174 @@
             }
           ]
         }
+      },
+      "eventTypes": {
+        "new_email": {
+          "label": "Novo E-mail Recebido",
+          "fields": {
+            "from": {
+              "label": "Remetente"
+            },
+            "subject": {
+              "label": "Assunto"
+            },
+            "snippet": {
+              "label": "Prévia do Conteúdo"
+            },
+            "accountId": {
+              "label": "Conta Receptora"
+            },
+            "date": {
+              "label": "Data de Recebimento"
+            },
+            "messageId": {
+              "label": "ID da Mensagem"
+            },
+            "to": {
+              "label": "Destinatário"
+            },
+            "uid": {
+              "label": "UID da Mensagem"
+            },
+            "category": {
+              "label": "Categoria"
+            },
+            "email": {
+              "label": "Objeto do E-mail"
+            }
+          }
+        },
+        "email_matching_filter": {
+          "label": "E-mail com Filtro Específico",
+          "fields": {
+            "from": {
+              "label": "Filtro de Remetente"
+            },
+            "subject": {
+              "label": "Palavra-chave no Assunto"
+            },
+            "containsKeyword": {
+              "label": "Palavra-chave no Conteúdo"
+            },
+            "messageId": {
+              "label": "ID da Mensagem"
+            }
+          }
+        },
+        "email_sent": {
+          "label": "E-mail Enviado",
+          "fields": {
+            "accountId": {
+              "label": "Conta Remetente"
+            },
+            "to": {
+              "label": "Destinatário"
+            },
+            "subject": {
+              "label": "Assunto"
+            },
+            "messageId": {
+              "label": "ID da Mensagem Enviada"
+            }
+          }
+        },
+        "account_status_changed": {
+          "label": "Status da Conta Alterado",
+          "fields": {
+            "accountId": {
+              "label": "Conta"
+            },
+            "status": {
+              "label": "Status"
+            }
+          }
+        }
+      },
+      "tools": {
+        "list_accounts": {
+          "label": "Listar Contas de E-mail",
+          "description": "Lista todas as contas de e-mail cadastradas e seu status atual (sem expor senhas)."
+        },
+        "list_emails": {
+          "label": "Listar E-mails",
+          "description": "Lista as mensagens mais recentes da caixa de entrada ou de outra pasta IMAP informada."
+        },
+        "read_email": {
+          "label": "Ler E-mail",
+          "description": "Obtém os detalhes e conteúdo de texto/HTML completo de um e-mail pelo seu UID/ID de mensagem."
+        },
+        "open_attachment": {
+          "label": "Abrir Anexo",
+          "description": "Baixa e abre um documento anexado ao e-mail (PDF, Word, Excel, etc.) utilizando a ferramenta/aplicativo padrão do computador."
+        },
+        "save_attachment": {
+          "label": "Salvar Anexo Como...",
+          "description": "Exibe o diálogo nativo para o usuário escolher a pasta e salvar o anexo do e-mail no computador."
+        },
+        "get_attachment_preview": {
+          "label": "Obter Prévia de Anexo",
+          "description": "Gera ou obtém a miniatura/prévia em imagem de um documento anexo (ex: primeira página de PDF)."
+        },
+        "search_emails": {
+          "label": "Pesquisar E-mails",
+          "description": "Pesquisa e-mails no servidor IMAP por remetente, destinatário, assunto ou termo no corpo."
+        },
+        "send_email": {
+          "label": "Enviar E-mail",
+          "description": "Envia um novo e-mail através do servidor SMTP configurado."
+        },
+        "save_draft": {
+          "label": "Salvar Rascunho",
+          "description": "Salva o conteúdo atual do composer na pasta Rascunhos via IMAP APPEND."
+        },
+        "reply_email": {
+          "label": "Responder E-mail",
+          "description": "Envia uma resposta a um e-mail existente, preservando as referências e histórico de conversa."
+        },
+        "forward_email": {
+          "label": "Encaminhar E-mail",
+          "description": "Encaminha uma mensagem existente para um novo destinatário."
+        },
+        "mark_as_read": {
+          "label": "Marcar como Lido",
+          "description": "Define a flag de lido (\\Seen) em um e-mail no servidor IMAP."
+        },
+        "mark_as_unread": {
+          "label": "Marcar como Não Lido",
+          "description": "Remove a flag de lido de um e-mail no servidor IMAP."
+        },
+        "delete_email": {
+          "label": "Excluir E-mail",
+          "description": "Move o e-mail para a lixeira ou aplica flag de exclusão no servidor IMAP."
+        },
+        "move_email": {
+          "label": "Mover E-mail",
+          "description": "Move uma mensagem entre pastas no servidor IMAP."
+        },
+        "add_account": {
+          "label": "Adicionar conta",
+          "description": "Cadastra uma nova conta SMTP/IMAP ou atualiza uma conta existente quando id é informado."
+        },
+        "remove_account": {
+          "label": "Remover conta",
+          "description": "Remove uma conta de e-mail cadastrada."
+        },
+        "set_active_account": {
+          "label": "Definir conta ativa",
+          "description": "Define qual conta é usada por padrão nas operações."
+        },
+        "test_account": {
+          "label": "Testar conta",
+          "description": "Testa a conexão SMTP/IMAP de uma conta usando os presets do provedor quando imap/smtp não são informados por completo."
+        },
+        "list_folders": {
+          "label": "Listar pastas",
+          "description": "Lista as pastas IMAP de uma conta."
+        },
+        "toggle_starred": {
+          "label": "Favoritar e-mail",
+          "description": "Marca ou desmarca um e-mail como favorito."
+        }
       }
     },
     "en-US": {
@@ -188,17 +356,77 @@
           "label": "Read Email",
           "description": "Gets full details and content of an email by its UID/message ID."
         },
+        "open_attachment": {
+          "label": "Open Attachment",
+          "description": "Downloads an email attachment and opens it with the computer's default app."
+        },
+        "save_attachment": {
+          "label": "Save Attachment As...",
+          "description": "Shows the native dialog so the user can choose a folder and save the email attachment on the computer."
+        },
+        "get_attachment_preview": {
+          "label": "Get Attachment Preview",
+          "description": "Generates or retrieves an image thumbnail/preview of an email attachment (e.g. the first page of a PDF)."
+        },
+        "search_emails": {
+          "label": "Search Emails",
+          "description": "Searches emails on the IMAP server by sender, recipient, subject or body term."
+        },
         "send_email": {
           "label": "Send Email",
           "description": "Sends a new email through the configured SMTP server."
+        },
+        "save_draft": {
+          "label": "Save Draft",
+          "description": "Saves the current composer content to the Drafts folder via IMAP APPEND, without sending."
         },
         "reply_email": {
           "label": "Reply Email",
           "description": "Sends a reply to an existing email, preserving references and thread history."
         },
-        "search_emails": {
-          "label": "Search Emails",
-          "description": "Searches emails on the IMAP server by sender, recipient, subject or body term."
+        "forward_email": {
+          "label": "Forward Email",
+          "description": "Forwards an existing message to a new recipient."
+        },
+        "mark_as_read": {
+          "label": "Mark as Read",
+          "description": "Sets the read (\\Seen) flag on an email on the IMAP server."
+        },
+        "mark_as_unread": {
+          "label": "Mark as Unread",
+          "description": "Clears the read flag from an email on the IMAP server."
+        },
+        "delete_email": {
+          "label": "Delete Email",
+          "description": "Moves the email to Trash or applies the deletion flag on the IMAP server."
+        },
+        "move_email": {
+          "label": "Move Email",
+          "description": "Moves a message between folders on the IMAP server."
+        },
+        "add_account": {
+          "label": "Add Account",
+          "description": "Registers a new SMTP/IMAP account or updates an existing account when an id is provided."
+        },
+        "remove_account": {
+          "label": "Remove Account",
+          "description": "Removes a registered email account."
+        },
+        "set_active_account": {
+          "label": "Set Active Account",
+          "description": "Sets which account is used by default for operations."
+        },
+        "test_account": {
+          "label": "Test Account",
+          "description": "Tests an account's SMTP/IMAP connection using provider presets when imap/smtp are not fully provided."
+        },
+        "list_folders": {
+          "label": "List Folders",
+          "description": "Lists the IMAP folders of an account."
+        },
+        "toggle_starred": {
+          "label": "Star Email",
+          "description": "Stars or unstars an email."
         }
       }
     },
@@ -241,6 +469,174 @@
             }
           ]
         }
+      },
+      "eventTypes": {
+        "new_email": {
+          "label": "Correo nuevo recibido",
+          "fields": {
+            "from": {
+              "label": "Remitente"
+            },
+            "subject": {
+              "label": "Asunto"
+            },
+            "snippet": {
+              "label": "Vista previa del contenido"
+            },
+            "accountId": {
+              "label": "Cuenta receptora"
+            },
+            "date": {
+              "label": "Fecha de recepción"
+            },
+            "messageId": {
+              "label": "ID del mensaje"
+            },
+            "to": {
+              "label": "Destinatario"
+            },
+            "uid": {
+              "label": "UID del mensaje"
+            },
+            "category": {
+              "label": "Categoría"
+            },
+            "email": {
+              "label": "Objeto del correo"
+            }
+          }
+        },
+        "email_matching_filter": {
+          "label": "Correo con filtro específico",
+          "fields": {
+            "from": {
+              "label": "Filtro de remitente"
+            },
+            "subject": {
+              "label": "Palabra clave en el asunto"
+            },
+            "containsKeyword": {
+              "label": "Palabra clave en el contenido (vista previa)"
+            },
+            "messageId": {
+              "label": "ID del mensaje"
+            }
+          }
+        },
+        "email_sent": {
+          "label": "Correo enviado",
+          "fields": {
+            "accountId": {
+              "label": "Cuenta remitente"
+            },
+            "to": {
+              "label": "Destinatario"
+            },
+            "subject": {
+              "label": "Asunto"
+            },
+            "messageId": {
+              "label": "ID del mensaje enviado"
+            }
+          }
+        },
+        "account_status_changed": {
+          "label": "Estado de la cuenta cambiado",
+          "fields": {
+            "accountId": {
+              "label": "Cuenta"
+            },
+            "status": {
+              "label": "Estado"
+            }
+          }
+        }
+      },
+      "tools": {
+        "list_accounts": {
+          "label": "Listar cuentas de correo",
+          "description": "Lista todas las cuentas de correo registradas y su estado actual (sin exponer contraseñas)."
+        },
+        "list_emails": {
+          "label": "Listar correos",
+          "description": "Lista los mensajes más recientes de la bandeja de entrada o de otra carpeta IMAP indicada."
+        },
+        "read_email": {
+          "label": "Leer correo",
+          "description": "Obtiene los detalles y el contenido completo en texto/HTML de un correo por su UID/ID de mensaje."
+        },
+        "open_attachment": {
+          "label": "Abrir adjunto",
+          "description": "Descarga y abre un documento adjunto al correo (PDF, Word, Excel, etc.) con la aplicación predeterminada del equipo."
+        },
+        "save_attachment": {
+          "label": "Guardar adjunto como...",
+          "description": "Muestra el diálogo nativo para que el usuario elija la carpeta y guarde el adjunto del correo en el equipo."
+        },
+        "get_attachment_preview": {
+          "label": "Obtener vista previa del adjunto",
+          "description": "Genera u obtiene la miniatura/vista previa en imagen de un documento adjunto (por ejemplo, la primera página de un PDF)."
+        },
+        "search_emails": {
+          "label": "Buscar correos",
+          "description": "Busca correos en el servidor IMAP por remitente, destinatario, asunto o término en el cuerpo."
+        },
+        "send_email": {
+          "label": "Enviar correo",
+          "description": "Envía un nuevo correo a través del servidor SMTP configurado."
+        },
+        "save_draft": {
+          "label": "Guardar borrador",
+          "description": "Guarda el contenido actual del redactor en la carpeta Borradores mediante IMAP APPEND, sin enviarlo."
+        },
+        "reply_email": {
+          "label": "Responder correo",
+          "description": "Envía una respuesta a un correo existente, conservando las referencias y el historial de la conversación."
+        },
+        "forward_email": {
+          "label": "Reenviar correo",
+          "description": "Reenvía un mensaje existente a un nuevo destinatario."
+        },
+        "mark_as_read": {
+          "label": "Marcar como leído",
+          "description": "Activa el indicador de leído (\\Seen) en un correo del servidor IMAP."
+        },
+        "mark_as_unread": {
+          "label": "Marcar como no leído",
+          "description": "Quita el indicador de leído de un correo del servidor IMAP."
+        },
+        "delete_email": {
+          "label": "Eliminar correo",
+          "description": "Mueve el correo a la papelera o aplica el indicador de eliminación en el servidor IMAP."
+        },
+        "move_email": {
+          "label": "Mover correo",
+          "description": "Mueve un mensaje entre carpetas del servidor IMAP."
+        },
+        "add_account": {
+          "label": "Añadir cuenta",
+          "description": "Registra una nueva cuenta SMTP/IMAP o actualiza una cuenta existente cuando se indica un id."
+        },
+        "remove_account": {
+          "label": "Eliminar cuenta",
+          "description": "Elimina una cuenta de correo registrada."
+        },
+        "set_active_account": {
+          "label": "Definir cuenta activa",
+          "description": "Define qué cuenta se usa por defecto en las operaciones."
+        },
+        "test_account": {
+          "label": "Probar cuenta",
+          "description": "Prueba la conexión SMTP/IMAP de una cuenta usando ajustes predefinidos del proveedor cuando imap/smtp no se indican por completo."
+        },
+        "list_folders": {
+          "label": "Listar carpetas",
+          "description": "Lista las carpetas IMAP de una cuenta."
+        },
+        "toggle_starred": {
+          "label": "Marcar correo destacado",
+          "description": "Marca o desmarca un correo como destacado."
+        }
       }
     },
     "de": {
@@ -281,6 +677,174 @@
               ]
             }
           ]
+        }
+      },
+      "eventTypes": {
+        "new_email": {
+          "label": "Neue E-Mail empfangen",
+          "fields": {
+            "from": {
+              "label": "Absender"
+            },
+            "subject": {
+              "label": "Betreff"
+            },
+            "snippet": {
+              "label": "Vorschau des Inhalts"
+            },
+            "accountId": {
+              "label": "Empfangendes Konto"
+            },
+            "date": {
+              "label": "Empfangsdatum"
+            },
+            "messageId": {
+              "label": "Nachrichten-ID"
+            },
+            "to": {
+              "label": "Empfänger"
+            },
+            "uid": {
+              "label": "Nachrichten-UID"
+            },
+            "category": {
+              "label": "Kategorie"
+            },
+            "email": {
+              "label": "E-Mail-Objekt"
+            }
+          }
+        },
+        "email_matching_filter": {
+          "label": "E-Mail mit bestimmtem Filter",
+          "fields": {
+            "from": {
+              "label": "Absenderfilter"
+            },
+            "subject": {
+              "label": "Schlüsselwort im Betreff"
+            },
+            "containsKeyword": {
+              "label": "Schlüsselwort im Inhalt (Vorschau)"
+            },
+            "messageId": {
+              "label": "Nachrichten-ID"
+            }
+          }
+        },
+        "email_sent": {
+          "label": "E-Mail gesendet",
+          "fields": {
+            "accountId": {
+              "label": "Sendendes Konto"
+            },
+            "to": {
+              "label": "Empfänger"
+            },
+            "subject": {
+              "label": "Betreff"
+            },
+            "messageId": {
+              "label": "ID der gesendeten Nachricht"
+            }
+          }
+        },
+        "account_status_changed": {
+          "label": "Kontostatus geändert",
+          "fields": {
+            "accountId": {
+              "label": "Konto"
+            },
+            "status": {
+              "label": "Status"
+            }
+          }
+        }
+      },
+      "tools": {
+        "list_accounts": {
+          "label": "E-Mail-Konten auflisten",
+          "description": "Listet alle registrierten E-Mail-Konten und ihren aktuellen Status auf (ohne Passwörter offenzulegen)."
+        },
+        "list_emails": {
+          "label": "E-Mails auflisten",
+          "description": "Listet die neuesten Nachrichten aus dem Posteingang oder einem anderen angegebenen IMAP-Ordner auf."
+        },
+        "read_email": {
+          "label": "E-Mail lesen",
+          "description": "Ruft die Details und den vollständigen Text-/HTML-Inhalt einer E-Mail über ihre UID/Nachrichten-ID ab."
+        },
+        "open_attachment": {
+          "label": "Anhang öffnen",
+          "description": "Lädt einen E-Mail-Anhang herunter und öffnet ihn mit der Standardanwendung des Computers (PDF, Word, Excel usw.)."
+        },
+        "save_attachment": {
+          "label": "Anhang speichern unter...",
+          "description": "Zeigt den nativen Dialog, damit der Benutzer den Ordner wählen und den E-Mail-Anhang auf dem Computer speichern kann."
+        },
+        "get_attachment_preview": {
+          "label": "Anhangvorschau abrufen",
+          "description": "Erstellt oder ruft die Miniatur-/Bildvorschau eines Anhangs ab (z. B. die erste Seite eines PDF)."
+        },
+        "search_emails": {
+          "label": "E-Mails suchen",
+          "description": "Sucht E-Mails auf dem IMAP-Server nach Absender, Empfänger, Betreff oder Begriff im Textkörper."
+        },
+        "send_email": {
+          "label": "E-Mail senden",
+          "description": "Sendet eine neue E-Mail über den konfigurierten SMTP-Server."
+        },
+        "save_draft": {
+          "label": "Entwurf speichern",
+          "description": "Speichert den aktuellen Inhalt des Compose-Fensters ohne Versand per IMAP APPEND im Ordner Entwürfe."
+        },
+        "reply_email": {
+          "label": "E-Mail beantworten",
+          "description": "Sendet eine Antwort auf eine vorhandene E-Mail und behält Referenzen und Gesprächsverlauf bei."
+        },
+        "forward_email": {
+          "label": "E-Mail weiterleiten",
+          "description": "Leitet eine vorhandene Nachricht an einen neuen Empfänger weiter."
+        },
+        "mark_as_read": {
+          "label": "Als gelesen markieren",
+          "description": "Setzt das Gelesen-Flag (\\Seen) für eine E-Mail auf dem IMAP-Server."
+        },
+        "mark_as_unread": {
+          "label": "Als ungelesen markieren",
+          "description": "Entfernt das Gelesen-Flag von einer E-Mail auf dem IMAP-Server."
+        },
+        "delete_email": {
+          "label": "E-Mail löschen",
+          "description": "Verschiebt die E-Mail in den Papierkorb oder setzt das Lösch-Flag auf dem IMAP-Server."
+        },
+        "move_email": {
+          "label": "E-Mail verschieben",
+          "description": "Verschiebt eine Nachricht zwischen Ordnern auf dem IMAP-Server."
+        },
+        "add_account": {
+          "label": "Konto hinzufügen",
+          "description": "Registriert ein neues SMTP/IMAP-Konto oder aktualisiert ein vorhandenes Konto, wenn eine id angegeben wird."
+        },
+        "remove_account": {
+          "label": "Konto entfernen",
+          "description": "Entfernt ein registriertes E-Mail-Konto."
+        },
+        "set_active_account": {
+          "label": "Aktives Konto festlegen",
+          "description": "Legt fest, welches Konto standardmäßig für Vorgänge verwendet wird."
+        },
+        "test_account": {
+          "label": "Konto testen",
+          "description": "Testet die SMTP/IMAP-Verbindung eines Kontos und verwendet die Anbietervoreinstellungen, wenn imap/smtp nicht vollständig angegeben sind."
+        },
+        "list_folders": {
+          "label": "Ordner auflisten",
+          "description": "Listet die IMAP-Ordner eines Kontos auf."
+        },
+        "toggle_starred": {
+          "label": "E-Mail als Favorit markieren",
+          "description": "Markiert eine E-Mail als Favorit oder hebt die Markierung auf."
         }
       }
     },
@@ -323,6 +887,174 @@
             }
           ]
         }
+      },
+      "eventTypes": {
+        "new_email": {
+          "label": "Nouvel e-mail reçu",
+          "fields": {
+            "from": {
+              "label": "Expéditeur"
+            },
+            "subject": {
+              "label": "Objet"
+            },
+            "snippet": {
+              "label": "Aperçu du contenu"
+            },
+            "accountId": {
+              "label": "Compte destinataire"
+            },
+            "date": {
+              "label": "Date de réception"
+            },
+            "messageId": {
+              "label": "ID du message"
+            },
+            "to": {
+              "label": "Destinataire"
+            },
+            "uid": {
+              "label": "UID du message"
+            },
+            "category": {
+              "label": "Catégorie"
+            },
+            "email": {
+              "label": "Objet de l'e-mail"
+            }
+          }
+        },
+        "email_matching_filter": {
+          "label": "E-mail correspondant au filtre",
+          "fields": {
+            "from": {
+              "label": "Filtre d'expéditeur"
+            },
+            "subject": {
+              "label": "Mot-clé dans l'objet"
+            },
+            "containsKeyword": {
+              "label": "Mot-clé dans le contenu (aperçu)"
+            },
+            "messageId": {
+              "label": "ID du message"
+            }
+          }
+        },
+        "email_sent": {
+          "label": "E-mail envoyé",
+          "fields": {
+            "accountId": {
+              "label": "Compte d'envoi"
+            },
+            "to": {
+              "label": "Destinataire"
+            },
+            "subject": {
+              "label": "Objet"
+            },
+            "messageId": {
+              "label": "ID du message envoyé"
+            }
+          }
+        },
+        "account_status_changed": {
+          "label": "Statut du compte modifié",
+          "fields": {
+            "accountId": {
+              "label": "Compte"
+            },
+            "status": {
+              "label": "Statut"
+            }
+          }
+        }
+      },
+      "tools": {
+        "list_accounts": {
+          "label": "Lister les comptes e-mail",
+          "description": "Liste tous les comptes e-mail enregistrés et leur statut actuel (sans exposer les mots de passe)."
+        },
+        "list_emails": {
+          "label": "Lister les e-mails",
+          "description": "Liste les messages les plus récents de la boîte de réception ou d'un autre dossier IMAP indiqué."
+        },
+        "read_email": {
+          "label": "Lire un e-mail",
+          "description": "Obtient les détails et le contenu texte/HTML complet d'un e-mail par son UID/ID de message."
+        },
+        "open_attachment": {
+          "label": "Ouvrir une pièce jointe",
+          "description": "Télécharge et ouvre un document joint à l'e-mail (PDF, Word, Excel, etc.) avec l'application par défaut de l'ordinateur."
+        },
+        "save_attachment": {
+          "label": "Enregistrer la pièce jointe sous...",
+          "description": "Affiche la boîte de dialogue native pour choisir le dossier et enregistrer la pièce jointe sur l'ordinateur."
+        },
+        "get_attachment_preview": {
+          "label": "Aperçu de pièce jointe",
+          "description": "Génère ou récupère la miniature/l'aperçu en image d'un document joint (par exemple la première page d'un PDF)."
+        },
+        "search_emails": {
+          "label": "Rechercher des e-mails",
+          "description": "Recherche des e-mails sur le serveur IMAP par expéditeur, destinataire, objet ou terme dans le corps."
+        },
+        "send_email": {
+          "label": "Envoyer un e-mail",
+          "description": "Envoie un nouvel e-mail via le serveur SMTP configuré."
+        },
+        "save_draft": {
+          "label": "Enregistrer le brouillon",
+          "description": "Enregistre le contenu actuel du composeur dans le dossier Brouillons via IMAP APPEND, sans l'envoyer."
+        },
+        "reply_email": {
+          "label": "Répondre à un e-mail",
+          "description": "Envoie une réponse à un e-mail existant en conservant les références et l'historique de conversation."
+        },
+        "forward_email": {
+          "label": "Transférer un e-mail",
+          "description": "Transfère un message existant à un nouveau destinataire."
+        },
+        "mark_as_read": {
+          "label": "Marquer comme lu",
+          "description": "Définit le drapeau lu (\\Seen) sur un e-mail du serveur IMAP."
+        },
+        "mark_as_unread": {
+          "label": "Marquer comme non lu",
+          "description": "Retire le drapeau lu d'un e-mail du serveur IMAP."
+        },
+        "delete_email": {
+          "label": "Supprimer l'e-mail",
+          "description": "Déplace l'e-mail vers la corbeille ou applique le drapeau de suppression sur le serveur IMAP."
+        },
+        "move_email": {
+          "label": "Déplacer l'e-mail",
+          "description": "Déplace un message entre dossiers du serveur IMAP."
+        },
+        "add_account": {
+          "label": "Ajouter un compte",
+          "description": "Enregistre un nouveau compte SMTP/IMAP ou met à jour un compte existant lorsqu'un id est fourni."
+        },
+        "remove_account": {
+          "label": "Supprimer le compte",
+          "description": "Supprime un compte e-mail enregistré."
+        },
+        "set_active_account": {
+          "label": "Définir le compte actif",
+          "description": "Définit le compte utilisé par défaut pour les opérations."
+        },
+        "test_account": {
+          "label": "Tester le compte",
+          "description": "Teste la connexion SMTP/IMAP d'un compte en utilisant les préréglages du fournisseur lorsque imap/smtp ne sont pas fournis entièrement."
+        },
+        "list_folders": {
+          "label": "Lister les dossiers",
+          "description": "Liste les dossiers IMAP d'un compte."
+        },
+        "toggle_starred": {
+          "label": "Mettre en favori",
+          "description": "Marque un e-mail comme favori ou le retire des favoris."
+        }
       }
     },
     "it": {
@@ -363,6 +1095,174 @@
               ]
             }
           ]
+        }
+      },
+      "eventTypes": {
+        "new_email": {
+          "label": "Nuova e-mail ricevuta",
+          "fields": {
+            "from": {
+              "label": "Mittente"
+            },
+            "subject": {
+              "label": "Oggetto"
+            },
+            "snippet": {
+              "label": "Anteprima del contenuto"
+            },
+            "accountId": {
+              "label": "Account destinatario"
+            },
+            "date": {
+              "label": "Data di ricezione"
+            },
+            "messageId": {
+              "label": "ID messaggio"
+            },
+            "to": {
+              "label": "Destinatario"
+            },
+            "uid": {
+              "label": "UID del messaggio"
+            },
+            "category": {
+              "label": "Categoria"
+            },
+            "email": {
+              "label": "Oggetto e-mail"
+            }
+          }
+        },
+        "email_matching_filter": {
+          "label": "E-mail con filtro specifico",
+          "fields": {
+            "from": {
+              "label": "Filtro mittente"
+            },
+            "subject": {
+              "label": "Parola chiave nell'oggetto"
+            },
+            "containsKeyword": {
+              "label": "Parola chiave nel contenuto (anteprima)"
+            },
+            "messageId": {
+              "label": "ID messaggio"
+            }
+          }
+        },
+        "email_sent": {
+          "label": "E-mail inviata",
+          "fields": {
+            "accountId": {
+              "label": "Account mittente"
+            },
+            "to": {
+              "label": "Destinatario"
+            },
+            "subject": {
+              "label": "Oggetto"
+            },
+            "messageId": {
+              "label": "ID del messaggio inviato"
+            }
+          }
+        },
+        "account_status_changed": {
+          "label": "Stato dell'account modificato",
+          "fields": {
+            "accountId": {
+              "label": "Account"
+            },
+            "status": {
+              "label": "Stato"
+            }
+          }
+        }
+      },
+      "tools": {
+        "list_accounts": {
+          "label": "Elencare gli account e-mail",
+          "description": "Elenca tutti gli account e-mail registrati e il loro stato attuale (senza esporre le password)."
+        },
+        "list_emails": {
+          "label": "Elencare le e-mail",
+          "description": "Elenca i messaggi più recenti dalla posta in arrivo o da un'altra cartella IMAP indicata."
+        },
+        "read_email": {
+          "label": "Leggere un'e-mail",
+          "description": "Recupera dettagli e contenuto completo in testo/HTML di un'e-mail tramite UID/ID messaggio."
+        },
+        "open_attachment": {
+          "label": "Aprire un allegato",
+          "description": "Scarica e apre un documento allegato all'e-mail (PDF, Word, Excel, ecc.) con l'app predefinita del computer."
+        },
+        "save_attachment": {
+          "label": "Salva allegato con nome...",
+          "description": "Mostra la finestra di dialogo nativa per scegliere la cartella e salvare l'allegato dell'e-mail sul computer."
+        },
+        "get_attachment_preview": {
+          "label": "Ottenere l'anteprima dell'allegato",
+          "description": "Genera o recupera la miniatura/anteprima in immagine di un documento allegato (ad esempio la prima pagina di un PDF)."
+        },
+        "search_emails": {
+          "label": "Cercare e-mail",
+          "description": "Cerca e-mail sul server IMAP per mittente, destinatario, oggetto o termine nel corpo."
+        },
+        "send_email": {
+          "label": "Inviare un'e-mail",
+          "description": "Invia una nuova e-mail tramite il server SMTP configurato."
+        },
+        "save_draft": {
+          "label": "Salvare la bozza",
+          "description": "Salva il contenuto corrente del composer nella cartella Bozze tramite IMAP APPEND, senza inviarlo."
+        },
+        "reply_email": {
+          "label": "Rispondere a un'e-mail",
+          "description": "Invia una risposta a un'e-mail esistente, conservando riferimenti e cronologia della conversazione."
+        },
+        "forward_email": {
+          "label": "Inoltrare un'e-mail",
+          "description": "Inoltra un messaggio esistente a un nuovo destinatario."
+        },
+        "mark_as_read": {
+          "label": "Segna come letta",
+          "description": "Imposta il flag di lettura (\\Seen) su un'e-mail del server IMAP."
+        },
+        "mark_as_unread": {
+          "label": "Segna come non letta",
+          "description": "Rimuove il flag di lettura da un'e-mail del server IMAP."
+        },
+        "delete_email": {
+          "label": "Eliminare l'e-mail",
+          "description": "Sposta l'e-mail nel cestino o applica il flag di eliminazione sul server IMAP."
+        },
+        "move_email": {
+          "label": "Spostare l'e-mail",
+          "description": "Sposta un messaggio tra cartelle del server IMAP."
+        },
+        "add_account": {
+          "label": "Aggiungere un account",
+          "description": "Registra un nuovo account SMTP/IMAP o aggiorna un account esistente quando viene fornito un id."
+        },
+        "remove_account": {
+          "label": "Rimuovere l'account",
+          "description": "Rimuove un account e-mail registrato."
+        },
+        "set_active_account": {
+          "label": "Impostare l'account attivo",
+          "description": "Imposta quale account viene usato per impostazione predefinita nelle operazioni."
+        },
+        "test_account": {
+          "label": "Testare l'account",
+          "description": "Testa la connessione SMTP/IMAP di un account usando le preimpostazioni del provider quando imap/smtp non sono indicati per intero."
+        },
+        "list_folders": {
+          "label": "Elencare le cartelle",
+          "description": "Elenca le cartelle IMAP di un account."
+        },
+        "toggle_starred": {
+          "label": "Aggiungere ai preferiti",
+          "description": "Contrassegna un’e-mail come preferita o rimuove il contrassegno."
         }
       }
     }
