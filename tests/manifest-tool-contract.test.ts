@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'))
+const automationDoc = readFileSync(new URL('../AUTOMATION.md', import.meta.url), 'utf8')
+const skillDoc = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8')
 const tools = new Map<string, any>((manifest.tools ?? []).map((tool: any) => [tool.name, tool]))
 
 describe('manifest/runtime tool contract alignment (BE-17, MD-04/05/06/09)', () => {
@@ -82,6 +84,67 @@ describe('manifest/runtime tool contract alignment (BE-17, MD-04/05/06/09)', () 
     }
     for (const field of ['accountId', 'status']) {
       expect(events.account_status_changed.fields, field).toHaveProperty(field)
+    }
+  })
+
+  it('localizes tools and eventTypes in all 6 locales with structural parity (MD-11)', () => {
+    const locales = manifest.locales ?? {}
+    expect(Object.keys(locales).sort()).toEqual(['de', 'en-US', 'es', 'fr', 'it', 'pt-BR'])
+    const toolNames = (manifest.tools ?? []).map((tool: any) => tool.name).sort()
+    const eventNames = Object.keys(manifest.eventTypes ?? {}).sort()
+    for (const [locale, copy] of Object.entries<any>(locales)) {
+      expect(Object.keys(copy.tools ?? {}).sort(), `${locale}.tools`).toEqual(toolNames)
+      for (const [toolName, toolCopy] of Object.entries<any>(copy.tools)) {
+        expect(Object.keys(toolCopy).sort(), `${locale}.tools.${toolName}`).toEqual(['description', 'label'])
+        expect(typeof toolCopy.label, `${locale}.tools.${toolName}.label`).toBe('string')
+        expect(toolCopy.label.trim(), `${locale}.tools.${toolName}.label`).not.toBe('')
+        expect(typeof toolCopy.description, `${locale}.tools.${toolName}.description`).toBe('string')
+        expect(toolCopy.description.trim(), `${locale}.tools.${toolName}.description`).not.toBe('')
+      }
+
+      expect(Object.keys(copy.eventTypes ?? {}).sort(), `${locale}.eventTypes`).toEqual(eventNames)
+      for (const eventName of eventNames) {
+        const eventCopy = copy.eventTypes[eventName]
+        expect(Object.keys(eventCopy).sort(), `${locale}.eventTypes.${eventName}`).toEqual(['fields', 'label'])
+        expect(typeof eventCopy.label, `${locale}.eventTypes.${eventName}.label`).toBe('string')
+        expect(eventCopy.label.trim(), `${locale}.eventTypes.${eventName}.label`).not.toBe('')
+        const declaredFields = Object.keys(manifest.eventTypes[eventName].fields ?? {}).sort()
+        expect(Object.keys(eventCopy.fields ?? {}).sort(), `${locale}.eventTypes.${eventName}.fields`).toEqual(
+          declaredFields
+        )
+        for (const [fieldName, fieldCopy] of Object.entries<any>(eventCopy.fields)) {
+          expect(Object.keys(fieldCopy), `${locale}.eventTypes.${eventName}.fields.${fieldName}`).toEqual(['label'])
+          expect(typeof fieldCopy.label).toBe('string')
+          expect(fieldCopy.label.trim()).not.toBe('')
+        }
+      }
+    }
+  })
+
+  it('documents every public tool and event field in AUTOMATION.md and SKILL.md (MD-08)', () => {
+    for (const toolName of tools.keys()) {
+      expect(automationDoc, `AUTOMATION.md ${toolName}`).toContain(`momai-emails.${toolName}`)
+      expect(skillDoc, `SKILL.md ${toolName}`).toContain(toolName)
+    }
+    for (const [eventName, eventDef] of Object.entries<any>(manifest.eventTypes ?? {})) {
+      expect(automationDoc, `AUTOMATION.md event ${eventName}`).toContain(`momai-emails.${eventName}`)
+      for (const fieldName of Object.keys(eventDef.fields ?? {})) {
+        expect(automationDoc, `AUTOMATION.md ${eventName}.${fieldName}`).toContain(`\`${fieldName}\``)
+      }
+    }
+    // Onda C removed the unsupported attachment `part` parameter and added
+    // localPath/contentId attachment aliases plus allowPrivateHost.
+    expect(automationDoc).not.toContain('`part`')
+    expect(skillDoc).not.toContain('`part`')
+    for (const param of ['localPath', 'contentId', 'allowPrivateHost']) {
+      expect(automationDoc, `AUTOMATION.md ${param}`).toContain(param)
+      expect(skillDoc, `SKILL.md ${param}`).toContain(param)
+    }
+    // Zero cross-extension leak: the only extension id named in the docs is ours.
+    for (const doc of [automationDoc, skillDoc]) {
+      for (const match of doc.matchAll(/momai-[a-z]+/g)) {
+        expect(match[0]).toBe('momai-emails')
+      }
     }
   })
 })
