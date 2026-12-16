@@ -100,7 +100,7 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
       for (const acc of accounts) {
         try {
           const res = await emailApi.getAvatar(acc.id, acc.email)
-          const avatar = res?.avatar
+          const avatar = res.ok ? res.avatar : undefined
           if (cancelled) return
           if (isSupportedAvatarDataUrl(avatar)) {
             next[acc.id] = avatar

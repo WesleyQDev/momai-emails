@@ -1,4 +1,5 @@
 import { emailApi } from '../../services/api'
+import type { EmailMessage } from '../../services/types'
 
 export interface WidgetEmail {
   id: string
@@ -35,21 +36,21 @@ export async function fetchUnreadWidgetEmails(
   fallbacks?: WidgetEmailFallbacks
 ): Promise<{ rows: WidgetEmail[]; total: number }> {
   // The widget shows no category tabs: skip Gmail category lookups entirely.
-  const res = (await emailApi.listEmails(folder, accountId, limit, true, 0, false)) as any
-  if (res && res.ok === false) {
+  const res = await emailApi.listEmails(folder, accountId, limit, true, 0, false)
+  if (!res.ok) {
     throw new Error(typeof res.error === 'string' && res.error.trim() ? res.error : '')
   }
-  const messages: any[] = res?.messages ?? []
+  const messages: EmailMessage[] = Array.isArray(res.messages) ? res.messages : []
   const safeLimit = Math.max(1, Math.floor(limit) || 5)
   const senderFallback = fallbacks?.sender ?? 'Unknown'
   const subjectFallback = fallbacks?.subject ?? '(no subject)'
   return {
-    total: Number((res as any)?.total ?? messages.length),
+    total: Number(typeof res.total === 'number' ? res.total : messages.length),
     rows: messages.slice(0, safeLimit).map((item, index) => ({
       id: String(item.id ?? item.messageId ?? `${index}`),
       from: formatWidgetSender(item.from, senderFallback),
       subject: String(item.subject ?? subjectFallback),
-      snippet: String(item.snippet ?? item.preview ?? ''),
+      snippet: String(item.snippet ?? (item as { preview?: unknown }).preview ?? ''),
       date: String(item.date ?? '')
     }))
   }

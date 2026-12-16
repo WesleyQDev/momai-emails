@@ -41,6 +41,24 @@ const message = {
   text: 'hi there'
 }
 
+const testAccount = {
+  id: 'acc-1',
+  name: 'Me',
+  email: 'me@example.com',
+  provider: 'gmail' as const,
+  imap: { host: 'imap.gmail.com', port: 993, secure: true },
+  smtp: { host: 'smtp.gmail.com', port: 465, secure: true },
+  createdAt: 0,
+  updatedAt: 0,
+  active: true,
+  status: 'connected' as const
+}
+
+const testFolders = [
+  { path: 'INBOX', name: 'Inbox', role: 'inbox' as const, unreadCount: 0, totalCount: 0 },
+  { path: 'Archive', name: 'Archive', role: 'archive' as const, unreadCount: 0, totalCount: 0 }
+]
+
 describe('accessible list rows and controls (UI-24, UI-25, UI-36)', () => {
   it('exposes a real row activation button, labelled controls and focus-within actions', () => {
     const markup = renderToStaticMarkup(
@@ -112,7 +130,7 @@ describe('accessible dialogs, labels and attachment cards (UI-24, UI-25, UI-26, 
     const markup = renderToStaticMarkup(
       createElement(EmailComposer, {
         isOpen: true,
-        accounts: [{ id: 'acc-1', email: 'me@example.com', name: 'Me' }],
+        accounts: [testAccount],
         activeAccountId: 'acc-1',
         onClose: () => {},
         onSend: async () => ({ ok: true })
@@ -165,10 +183,7 @@ describe('accessible dialogs, labels and attachment cards (UI-24, UI-25, UI-26, 
         onQuickSendReply: async () => true,
         onToggleStarred: () => {},
         onMove: () => {},
-        folders: [
-          { path: 'INBOX', name: 'Inbox', role: 'inbox' },
-          { path: 'Archive', name: 'Archive', role: 'archive' }
-        ]
+        folders: testFolders
       })
     )
 
@@ -198,13 +213,20 @@ describe('accessible dialogs, labels and attachment cards (UI-24, UI-25, UI-26, 
 
     const headerMarkup = renderToStaticMarkup(
       createElement(EmailsHeader, {
-        accounts: [{ id: 'gmail-1', name: 'Wesley', email: 'wesley@gmail.com', provider: 'gmail' }],
+        accounts: [
+          {
+            ...testAccount,
+            id: 'gmail-1',
+            name: 'Wesley',
+            email: 'wesley@gmail.com'
+          }
+        ],
         activeAccountId: 'gmail-1',
         onSelectAccount: () => {},
         onOpenAddModal: () => {},
         onRemoveAccount: () => {},
         onOpenSettings: () => {}
-      } as any)
+      })
     )
     expect(headerMarkup).toContain('aria-expanded="false"')
     expect(headerMarkup).toContain('aria-label="Configurações"')

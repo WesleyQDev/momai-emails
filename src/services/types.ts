@@ -1,7 +1,7 @@
 // src/services/types.ts
 // Shared types for MomAI E-mails
 
-import { ProviderId } from './providers'
+import type { ProviderId } from './providers'
 
 export interface EmailAddress {
   name: string
@@ -89,12 +89,48 @@ export interface EmailAccountConfig {
 export type PublicEmailAccount = Omit<EmailAccountConfig, 'password'>
 
 export interface OutgoingAttachment {
-  id: string
+  id?: string
   filename: string
-  contentType: string
-  size: number
+  contentType?: string
+  size?: number
   previewUrl?: string
   base64Data?: string
+  /** Data URL / base64 accepted by the worker send/draft tools. */
+  content?: string
+  /** Local path inside the extension attachment cache (validated by the worker). */
+  path?: string
+  localPath?: string
+  contentId?: string
+  cid?: string
+}
+
+export interface AddAccountServerConfig {
+  host?: string
+  port?: number
+  secure?: boolean
+  requireTLS?: boolean
+  user?: string
+}
+
+export interface AddAccountPayload {
+  id?: string
+  name?: string
+  email: string
+  password: string
+  provider?: ProviderId
+  rememberPassword?: boolean
+  allowPrivateHost?: boolean
+  imap?: AddAccountServerConfig
+  smtp?: AddAccountServerConfig
+}
+
+export interface TestAccountPayload {
+  email: string
+  password: string
+  provider?: ProviderId
+  allowPrivateHost?: boolean
+  imap?: AddAccountServerConfig
+  smtp?: AddAccountServerConfig
 }
 
 export interface SendEmailPayload {
@@ -118,4 +154,25 @@ export interface SaveDraftPayload extends Partial<SendEmailPayload> {
   body: string
   replaceUid?: number
   replaceFolder?: string
+}
+
+export interface ReplyEmailPayload {
+  messageId?: string
+  id?: string
+  uid?: string | number
+  body: string
+  accountId?: string
+  folder?: string
+  isHtml?: boolean
+  replyAll?: boolean
+}
+
+export interface ForwardEmailPayload {
+  messageId?: string
+  id?: string
+  uid?: string | number
+  to: string
+  comment?: string
+  accountId?: string
+  folder?: string
 }

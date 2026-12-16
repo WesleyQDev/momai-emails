@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { classifyEmailCategory, shouldNotifyForCategory, countByCategory } from '../src/services/email-categories'
-import { classifyEmailCategory as classifyWorker, shouldNotifyForCategory as shouldNotifyWorker } from '../email-categories'
+const { classifyEmailCategory: classifyWorker, shouldNotifyForCategory: shouldNotifyWorker } =
+  require('../email-categories.ts')
 
 const CASES: Array<{ from: any; subject: string; labels?: string[]; category?: string; expected: string }> = [
   { from: { address: 'ana@empresa.com', name: 'Ana' }, subject: 'Reunião amanhã', expected: 'primary' },

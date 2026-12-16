@@ -1553,7 +1553,9 @@ async function listGenericCategoryMessages(
 
     if (uiCat === 'promotions') {
       // 1. Marketing & newsletter emails always contain the RFC-standard List-Unsubscribe header
-      const promoUids = await client.search({ header: ['List-Unsubscribe', ''] }, { uid: true }).catch(() => [])
+      const promoUids = await client
+        .search({ header: ['List-Unsubscribe', ''] }, { uid: true })
+        .catch((): unknown[] => [])
       if (Array.isArray(promoUids) && promoUids.length > 0) {
         uids = promoUids.map(Number)
       }
@@ -1562,7 +1564,7 @@ async function listGenericCategoryMessages(
       const socialDomains = ['linkedin.com', 'facebookmail.com', 'instagram.com', 'twitter.com', 'x.com', 'tiktok.com', 'pinterest.com', 'redditmail.com', 'discord.com']
       const collected = new Set<number>()
       for (const domain of socialDomains) {
-        const found = await client.search({ from: domain }, { uid: true }).catch(() => [])
+        const found = await client.search({ from: domain }, { uid: true }).catch((): unknown[] => [])
         if (Array.isArray(found)) {
           for (const uid of found) collected.add(Number(uid))
         }
@@ -2068,7 +2070,7 @@ async function fetchFullMessage(account: any, uidOrMessageId: string | number, f
         }
       } else if (fs.existsSync(filePath)) {
         localPath = filePath
-        warmDocumentThumbnail(localPath)
+        warmDocumentThumbnail(filePath)
       }
 
       attachments.push({

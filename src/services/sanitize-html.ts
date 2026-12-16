@@ -3,7 +3,25 @@
 // renders inside a sandboxed iframe) and by the composer before any draft or
 // reply HTML is injected into the contentEditable editor.
 
-import DOMPurify from 'dompurify'
+import DOMPurify, { type Config } from 'dompurify'
+
+interface SanitizerLike {
+  sanitize(dirty: string, config: Config): string
+}
+
+function asSanitizer(value: unknown): SanitizerLike | null {
+  if (!value || (typeof value !== 'object' && typeof value !== 'function')) return null
+  if (typeof (value as { sanitize?: unknown }).sanitize === 'function') {
+    return value as SanitizerLike
+  }
+  if (typeof value === 'object') {
+    const nested = (value as { default?: unknown }).default
+    if (typeof (nested as { sanitize?: unknown } | null | undefined)?.sanitize === 'function') {
+      return nested as SanitizerLike
+    }
+  }
+  return null
+}
 
 export const EMAIL_SANITIZE_CONFIG = {
   WHOLE_DOCUMENT: false,
@@ -35,18 +53,14 @@ export function sanitizeEmailHtml(raw: string): string {
   if (!raw) return ''
 
   try {
-    const rawPurify = DOMPurify as any
-    const purifyInstance =
-      typeof rawPurify?.sanitize === 'function'
-        ? rawPurify
-        : typeof rawPurify?.default?.sanitize === 'function'
-          ? rawPurify.default
-          : typeof rawPurify === 'function' && typeof window !== 'undefined'
-            ? rawPurify(window)
-            : null
+    // DOMPurify v3 ships its own types. The runtime still checks the shape
+    // because tests/bundlers may hand us a partial module namespace.
+    const direct = asSanitizer(DOMPurify)
+    if (direct) return direct.sanitize(raw, EMAIL_SANITIZE_CONFIG)
 
-    if (purifyInstance && typeof purifyInstance.sanitize === 'function') {
-      return purifyInstance.sanitize(raw, EMAIL_SANITIZE_CONFIG)
+    if (typeof DOMPurify === 'function' && typeof window !== 'undefined') {
+      const instance = asSanitizer(DOMPurify(window))
+      if (instance) return instance.sanitize(raw, EMAIL_SANITIZE_CONFIG)
     }
   } catch {
     // Fall through to the fail-closed return below.

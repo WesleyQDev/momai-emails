@@ -83,7 +83,7 @@ export function adjustFolderUnread(
       unreadCount: next,
       unreadWindow: next,
       unreadToday: next,
-      totalUnread: Math.max(0, ((folder as any).totalUnread ?? folder.unreadCount ?? 0) + delta)
+      totalUnread: Math.max(0, (folder.totalUnread ?? folder.unreadCount ?? 0) + delta)
     }
   })
 }

@@ -1,10 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
-import {
+const {
   withTimeout,
   acquireMailboxLock,
   isMissingMailboxError,
   isRetryableFolderReadError
-} from '../email-client.ts'
+} = require('../email-client.ts')
 
 describe('IMAP timeout resilience & auto-reconnect', () => {
   it('withTimeout resolves immediately when promise finishes in time', async () => {

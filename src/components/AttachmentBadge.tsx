@@ -161,8 +161,12 @@ interface AttachmentBadgeProps {
   messageId?: string | number
   folder?: string
   accountId?: string
-  onOpen?: (attachment: EmailAttachment) => Promise<any> | void
-  onSave?: (attachment: EmailAttachment) => Promise<any> | void
+  onOpen?: (
+    attachment: EmailAttachment
+  ) => Promise<{ ok: boolean; error?: string; cancelled?: boolean } | void> | void
+  onSave?: (
+    attachment: EmailAttachment
+  ) => Promise<{ ok: boolean; error?: string; cancelled?: boolean } | void> | void
   className?: string
 }
 
@@ -263,7 +267,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
     if (opening || saving || !onSave) return
     setSaving(true)
     try {
-      const res: any = await onSave(attachment)
+      const res = await onSave(attachment)
       if (res && res.ok && !res.cancelled) {
         setSavedSuccess(true)
         if (savedTimerRef.current) clearTimeout(savedTimerRef.current)

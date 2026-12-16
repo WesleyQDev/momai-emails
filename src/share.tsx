@@ -8,6 +8,7 @@ import {
 } from '@heroicons/react/24/outline'
 import { emailApi } from './services/api'
 import { useExtensionLocale } from './services/i18n'
+import type { SendEmailPayload } from './services/types'
 
 export interface ShareFile {
   name: string
@@ -32,7 +33,7 @@ interface ShareProps {
     text?: string
     url?: string
     files?: ShareFile[]
-    [key: string]: any
+    [key: string]: unknown
   }
   onClose: () => void
   onBack: () => void
@@ -122,7 +123,7 @@ export default function EmailShareCard({
 
     try {
       const attachments = mapShareFilesToAttachments(payload.files)
-      const args: Record<string, unknown> = {
+      const args: SendEmailPayload = {
         to: to.trim(),
         subject: subject.trim(),
         body: body.trim()

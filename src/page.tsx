@@ -22,7 +22,13 @@ import { buildPendingDraft, removePendingDrafts } from './services/draft'
 import { FolderPrewarmer, mergeFolderMessages, sortMessagesNewestFirst } from './services/prewarm'
 import { getThreadMessagesForEmail } from './services/threads'
 import { BodyPrefetcher, BODY_PREFETCH_PER_FOLDER } from './services/body-prefetch'
-import type { EmailFolder, EmailMessage, EmailAttachment, SendEmailPayload } from './services/types'
+import type {
+  AddAccountPayload,
+  EmailFolder,
+  EmailMessage,
+  EmailAttachment,
+  SendEmailPayload
+} from './services/types'
 import type { LoadEmailsFn } from './hooks/types'
 import { useExtensionLocale } from './services/i18n'
 import { EmailsHeader } from './components/EmailsHeader'
@@ -311,6 +317,20 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     return isDraftsFolder(folderPath, match?.role)
   }
 
+  const joinAddressList = (value: unknown): string => {
+    if (!Array.isArray(value)) return ''
+    return value
+      .map((entry) => {
+        if (typeof entry === 'string') return entry
+        if (entry && typeof entry === 'object') {
+          const address = (entry as { address?: unknown }).address
+          if (typeof address === 'string' && address) return address
+        }
+        return String(entry ?? '')
+      })
+      .join(', ')
+  }
+
   const handleOpenDraft = async (msg: EmailMessage, openSeq: number) => {
     const accId = activeAccountId || undefined
     const originFolder = msg.folder || activeFolder
@@ -318,13 +338,18 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     try {
       const res = await emailApi.readEmail(msg.id, originFolder, accId, false)
       if (openSeq !== openSequenceRef.current) return
-      const full = res?.ok && res.email ? res.email : msg
-      const toAddrs = Array.isArray(full.to) ? full.to.map((a: any) => a.address || a).join(', ') : String((msg as any).to || '')
+      const full = res.ok && res.email ? res.email : msg
+      const rawTo: unknown = msg.to
+      const toAddrs = Array.isArray(full.to)
+        ? joinAddressList(full.to)
+        : rawTo
+          ? String(rawTo)
+          : ''
       initialData = {
         accountId: activeAccountId || undefined,
         to: typeof toAddrs === 'string' && toAddrs ? toAddrs : '',
-        cc: Array.isArray(full.cc) ? full.cc.map((a: any) => a.address || a).join(', ') : undefined,
-        bcc: Array.isArray(full.bcc) ? full.bcc.map((a: any) => a.address || a).join(', ') : undefined,
+        cc: Array.isArray(full.cc) ? joinAddressList(full.cc) : undefined,
+        bcc: Array.isArray(full.bcc) ? joinAddressList(full.bcc) : undefined,
         subject: full.subject || msg.subject || '',
         body: full.html || full.text || msg.snippet || '',
         isHtml: Boolean(full.html),
@@ -338,7 +363,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
         accountId: activeAccountId || undefined,
         to: '',
         subject: msg.subject || '',
-        body: (msg as any).text || msg.snippet || '',
+        body: msg.text || msg.snippet || '',
         draftId: String(msg.id),
         draftFolder: originFolder,
         draftUid: typeof msg.uid === 'number' ? msg.uid : undefined
@@ -425,15 +450,14 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
           // A failed refresh must stay visible even when an empty list was
           // cached earlier: silence here is what made folders look "clean"
           // while the server still had messages in them.
-          const failed = res as { error?: string; errorCode?: string; retryable?: boolean } | null
-          if (failed?.errorCode === 'no_account') {
+          if (res.errorCode === 'no_account') {
             cancelAutoRetry()
             setMessagesError(null)
             void loadAccountsRef.current?.({ allowEmpty: true })
             return
           }
-          if (failed?.error) {
-            console.warn('[momai-emails] Folder load failed:', folder, failed.error)
+          if (res.error) {
+            console.warn('[momai-emails] Folder load failed:', folder, res.error)
           }
           setMessagesError(
             verdict.reason === 'folder_missing'
@@ -446,11 +470,12 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
             void loadFolders(accId)
           }
           // Permanent failures (auth, quota, missing folder) are not retried.
-          scheduleAutoRetry(folder, accId, category, failed?.retryable !== false && verdict.reason !== 'folder_missing')
+          scheduleAutoRetry(folder, accId, category, res.retryable !== false && verdict.reason !== 'folder_missing')
           return
         }
+        if (!res.ok) return
 
-        const stampedMessages = (res!.messages as EmailMessage[]).map((m) => ({
+        const stampedMessages = res.messages.map((m) => ({
           ...m,
           accountId: m.accountId || accId
         }))
@@ -488,7 +513,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
         // The folder is healthy again: reset the automatic retry budget.
         autoRetryAttemptRef.current = 0
         cancelAutoRetry()
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (reqSeq !== currentReqSeqRef.current || accId !== activeAccountIdRef.current) return
         console.error('[momai-emails] Error loading folder messages:', folder, err)
         setMessagesError(t('page.errors.connection'))
@@ -774,7 +799,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     } catch {}
   }, [markAccountActive])
 
-  const handleSaveAccount = async (data: any) => {
+  const handleSaveAccount = async (data: AddAccountPayload) => {
     const res = await emailApi.addAccount(data)
     if (res.ok) {
       await loadAccounts()
@@ -841,7 +866,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
       cached &&
       cached.attachments &&
       cached.attachments.some(
-        (a: any) =>
+        (a) =>
           (a.filename?.toLowerCase().endsWith('.pdf') ||
             a.contentType?.includes('pdf') ||
             a.contentType?.startsWith('image/')) &&
@@ -960,7 +985,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
         folder: msg.folder || activeFolder,
         accountId: activeAccountId || undefined
       })
-      if (!res.ok && !res.cancelled) {
+      if (!res.ok) {
         console.warn('[momai-emails] Falha ao salvar anexo:', res.error)
       }
       return res
@@ -1124,8 +1149,12 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     let res: { ok: boolean; messageId?: string; error?: string }
     try {
       res = await emailApi.sendEmail(payload)
-    } catch (err: any) {
-      res = { ok: false, error: err?.message || 'send failed' }
+    } catch (err: unknown) {
+      const errMessage =
+        err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+          ? err.message
+          : 'send failed'
+      res = { ok: false, error: errMessage }
     }
     if (res.ok) {
       setSendNotice('sent')

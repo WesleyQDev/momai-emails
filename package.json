@@ -10,7 +10,7 @@
     "build": "node build.mjs",
     "watch": "node build.mjs --watch",
     "package": "node ../package-extension.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.runtime.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.runtime.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run"
   },
   "dependencies": {
@@ -22,18 +22,15 @@
   },
   "devDependencies": {
     "@heroicons/react": "^2.2.0",
-    "@types/dompurify": "^3.2.0",
     "@types/mailparser": "^3.4.5",
     "@types/node": "^22.0.0",
     "@types/nodemailer": "^6.4.17",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "esbuild": "^0.25.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
     "typescript": "^5.8.0",
     "vitest": "2.1.9"
-  },
-  "peerDependencies": {
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
   }
 }

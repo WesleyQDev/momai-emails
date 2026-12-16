@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import * as path from 'node:path'
-import { getMessageCacheDir, setAttachmentsBaseDir } from '../email-client'
+const { getMessageCacheDir, setAttachmentsBaseDir } = require('../email-client.ts')
 
 describe('getMessageCacheDir (folder-scoped message cache)', () => {
   afterEach(() => {

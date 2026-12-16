@@ -17,7 +17,20 @@ describe('EmailComposer body autocomplete', () => {
     const markup = renderToStaticMarkup(
       createElement(EmailComposer, {
         isOpen: true,
-        accounts: [{ id: 'acc-1', email: 'me@example.com', name: 'Me' }],
+        accounts: [
+          {
+            id: 'acc-1',
+            name: 'Me',
+            email: 'me@example.com',
+            provider: 'gmail',
+            imap: { host: 'imap.gmail.com', port: 993, secure: true },
+            smtp: { host: 'smtp.gmail.com', port: 465, secure: true },
+            createdAt: 0,
+            updatedAt: 0,
+            active: true,
+            status: 'connected'
+          }
+        ],
         activeAccountId: 'acc-1',
         onClose: vi.fn(),
         onSend: vi.fn().mockResolvedValue({ ok: true })

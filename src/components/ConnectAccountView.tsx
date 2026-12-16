@@ -18,9 +18,10 @@ import { useExtensionLocale, type ExtensionLocale } from '../services/i18n'
 import { emailApi } from '../services/api'
 import { clampMenuPosition } from './overlay-root'
 import { loadEmailSettings, saveEmailSettings } from '../services/settings'
+import type { AddAccountPayload, AddAccountServerConfig } from '../services/types'
 
 interface ConnectAccountViewProps {
-  onSave: (data: any) => Promise<{ ok: boolean; error?: string }>
+  onSave: (data: AddAccountPayload) => Promise<{ ok: boolean; error?: string }>
   onCancel?: () => void
   canCancel?: boolean
 }
@@ -32,9 +33,21 @@ interface AutofillProfile {
   provider: ProviderId
   /** Whether the password was saved encrypted in the worker when connecting. */
   rememberPassword?: boolean
-  imap?: any
-  smtp?: any
+  imap?: AddAccountServerConfig
+  smtp?: AddAccountServerConfig
   savedAt: number
+}
+
+function parseAutofillServerConfig(value: unknown): AddAccountServerConfig | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const config: AddAccountServerConfig = {}
+  if (typeof record.host === 'string') config.host = record.host
+  if (typeof record.port === 'number') config.port = record.port
+  if (typeof record.secure === 'boolean') config.secure = record.secure
+  if (typeof record.requireTLS === 'boolean') config.requireTLS = record.requireTLS
+  if (typeof record.user === 'string') config.user = record.user
+  return config
 }
 
 const AUTOFILL_KEY = 'momai_emails_autofill_v1'
@@ -43,18 +56,33 @@ function getSavedProfiles(): AutofillProfile[] {
   try {
     const raw = localStorage.getItem(AUTOFILL_KEY)
     if (!raw) return []
-    const parsed = JSON.parse(raw)
+    const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
     // Security migration: older versions stored the account password in plain
     // text here. Strip it and persist the cleaned list.
     let strippedPassword = false
-    const profiles: AutofillProfile[] = parsed
-      .filter((entry: any) => entry && typeof entry === 'object')
-      .map((entry: any) => {
-        const { password, ...rest } = entry
-        if (typeof password === 'string' && password.length > 0) strippedPassword = true
-        return rest as AutofillProfile
+    const profiles: AutofillProfile[] = []
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue
+      const record = entry as Record<string, unknown>
+      if (typeof record.password === 'string' && record.password.length > 0) strippedPassword = true
+      if (typeof record.id !== 'string' || typeof record.email !== 'string') continue
+      const provider =
+        typeof record.provider === 'string' && record.provider in PROVIDERS
+          ? (record.provider as ProviderId)
+          : 'custom'
+      profiles.push({
+        id: record.id,
+        email: record.email,
+        name: typeof record.name === 'string' ? record.name : undefined,
+        provider,
+        rememberPassword:
+          typeof record.rememberPassword === 'boolean' ? record.rememberPassword : undefined,
+        imap: parseAutofillServerConfig(record.imap),
+        smtp: parseAutofillServerConfig(record.smtp),
+        savedAt: typeof record.savedAt === 'number' ? record.savedAt : Date.now()
       })
+    }
     if (strippedPassword) {
       try {
         localStorage.setItem(AUTOFILL_KEY, JSON.stringify(profiles))
@@ -384,7 +412,7 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
     setLoading(true)
 
     try {
-      const payload: any = {
+      const payload: AddAccountPayload = {
         name: name.trim() || email.split('@')[0],
         email: email.trim(),
         // Clear the password field exactly as typed (app passwords may contain
@@ -436,8 +464,12 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
 
         setSuccess(true)
       }
-    } catch (err: any) {
-      setError(err?.message || t('connect.unexpected'))
+    } catch (err: unknown) {
+      const message =
+        err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+          ? err.message
+          : ''
+      setError(message || t('connect.unexpected'))
     } finally {
       setLoading(false)
     }
