@@ -1852,8 +1852,6 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
             activeCategory={activeCategory}
             onCategoryChange={handleCategoryChange}
             selectedEmailId={selectedEmail ? (selectedEmail as EmailMessage).id : null}
-            searchQuery={searchQuery}
-            onSearchChange={handleSearchChange}
             onRefresh={() => {
               setPage(0)
               autoRetryAttemptRef.current = 0

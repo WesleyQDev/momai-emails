@@ -29,9 +29,12 @@ const URL_REGEX = /(https?:\/\/[^\s<>"{}|\\^`[\]]+)/g
 
 const renderPlainTextWithLinks = (text: string) => {
   if (!text) return null
+  // split() with a capturing group places each match at odd indices.
+  // (Testing parts with the global regex would depend on the lastIndex
+  // state carried across calls.)
   const parts = text.split(URL_REGEX)
   return parts.map((part, index) => {
-    if (URL_REGEX.test(part)) {
+    if (index % 2 === 1) {
       return (
         <a
           key={index}

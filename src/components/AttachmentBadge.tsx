@@ -112,6 +112,49 @@ export const OfficialFileIcon: React.FC<{ category: FileCategory; className?: st
   }
 }
 
+interface AttachmentPreviewParams {
+  messageId: string | number
+  filename?: string
+  folder?: string
+  accountId?: string
+}
+
+// In-flight/successful preview requests, shared across badges and remounts
+// so expanding/collapsing a message does not refetch the same thumbnail.
+const attachmentPreviewCache = new Map<string, Promise<string | null>>()
+
+export function getAttachmentPreviewCacheKey(
+  messageId: string | number,
+  filename?: string,
+  folder?: string,
+  accountId?: string
+): string {
+  return `${messageId}|${folder ?? ''}|${accountId ?? ''}|${filename ?? ''}`
+}
+
+export function fetchAttachmentPreviewCached(params: AttachmentPreviewParams): Promise<string | null> {
+  const key = getAttachmentPreviewCacheKey(params.messageId, params.filename, params.folder, params.accountId)
+  const existing = attachmentPreviewCache.get(key)
+  if (existing) return existing
+
+  const request = (async () => {
+    try {
+      const res = await emailApi.getAttachmentPreview(params)
+      return res?.ok && res.previewDataUrl ? res.previewDataUrl : null
+    } catch {
+      return null
+    }
+  })()
+  attachmentPreviewCache.set(key, request)
+  // Only successful previews stay cached; a failure may be retried on remount.
+  void request.then((preview) => {
+    if (!preview && attachmentPreviewCache.get(key) === request) {
+      attachmentPreviewCache.delete(key)
+    }
+  })
+  return request
+}
+
 interface AttachmentBadgeProps {
   attachment: EmailAttachment
   variant?: 'chip' | 'card'
@@ -138,10 +181,22 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
   const [savedSuccess, setSavedSuccess] = useState(false)
   const [realThumbnail, setRealThumbnail] = useState<string | null>(attachment.previewDataUrl || null)
   const [renderingThumb, setRenderingThumb] = useState(false)
+  const savedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const { t } = useExtensionLocale()
   const fileInfo = getAttachmentFileInfo(attachment.filename, attachment.contentType)
 
+  // The saved-success reset must not fire after unmount.
   React.useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    // Chips in the message list never show a thumbnail, so they must not
+    // spend a preview request (or a local PDF render) per row.
+    if (variant === 'chip') return
+
     if (attachment.previewDataUrl) {
       setRealThumbnail(attachment.previewDataUrl)
       return
@@ -153,16 +208,15 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
     const isDocWithPreview = ['pdf', 'word', 'excel', 'powerpoint', 'image'].includes(fileInfo.category)
     if (isDocWithPreview && messageId) {
       setRenderingThumb(true)
-      emailApi
-        .getAttachmentPreview({
-          messageId,
-          filename: attachment.filename,
-          folder,
-          accountId
-        })
-        .then((res) => {
-          if (isMounted && res?.ok && res.previewDataUrl) {
-            setRealThumbnail(res.previewDataUrl)
+      fetchAttachmentPreviewCached({
+        messageId,
+        filename: attachment.filename,
+        folder,
+        accountId
+      })
+        .then((previewDataUrl) => {
+          if (isMounted && previewDataUrl) {
+            setRealThumbnail(previewDataUrl)
           }
         })
         .catch(() => {})
@@ -190,7 +244,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
         isMounted = false
       }
     }
-  }, [attachment.previewDataUrl, attachment.base64Data, fileInfo.category, messageId, folder, accountId])
+  }, [variant, attachment.filename, attachment.previewDataUrl, attachment.base64Data, fileInfo.category, messageId, folder, accountId])
 
   const handleClickOpen = async (e?: React.MouseEvent) => {
     if (e) e.stopPropagation()
@@ -211,7 +265,8 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
       const res: any = await onSave(attachment)
       if (res && res.ok && !res.cancelled) {
         setSavedSuccess(true)
-        setTimeout(() => setSavedSuccess(false), 3000)
+        if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+        savedTimerRef.current = setTimeout(() => setSavedSuccess(false), 3000)
       }
     } finally {
       setSaving(false)
