@@ -27,7 +27,7 @@ const Toggle: React.FC<{ on: boolean; onToggle: () => void; label: string }> = (
     aria-label={label}
     onClick={onToggle}
     className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border transition-colors duration-200 ease-in-out focus:outline-none ${
-      on ? 'bg-error border-error' : 'bg-input border-border/80'
+      on ? 'bg-info border-info' : 'bg-input border-border/80'
     }`}
   >
     <span

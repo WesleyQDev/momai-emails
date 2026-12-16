@@ -226,6 +226,39 @@ export const preInvertForInvertedShell = (value: string, fallback: string): stri
 
 const sanitizeHtmlContent = (raw: string): string => sanitizeEmailHtml(raw)
 
+/** Protocols allowed to leave the reader (resolved URL protocol, lowercase). */
+export const SAFE_EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set([
+  'http:',
+  'https:',
+  'mailto:',
+  'tel:'
+])
+
+/**
+ * Resolves an untrusted email link against `baseUrl` (when given) and returns
+ * the absolute href only when its protocol is allowlisted. Parsing through
+ * the URL constructor is the security boundary: it lowercases the scheme and
+ * strips leading C0 controls/whitespace and embedded tabs/newlines, so
+ * `JaVaScRiPt:`, whitespace-prefixed and control-obfuscated schemes are
+ * recognized and rejected — a raw `startsWith('javascript:')` check is not.
+ * Pure fragment links (`#section`) never resolve to an external href.
+ * Returns null for anything unsafe or unparseable.
+ */
+export const resolveSafeExternalHref = (
+  value: unknown,
+  baseUrl?: string
+): string | null => {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.startsWith('#')) return null
+  try {
+    const url = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed)
+    return SAFE_EXTERNAL_PROTOCOLS.has(url.protocol.toLowerCase()) ? url.href : null
+  } catch {
+    return null
+  }
+}
+
 export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, className = '', canvas: canvasOverride }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const probeRef = useRef<HTMLDivElement>(null)
@@ -466,16 +499,27 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
         const doc = iframe.contentDocument
         if (!doc) return
 
-        // Click interceptor for all links & buttons inside email
+        // Click interceptor for all links & buttons inside email. Only the
+        // resolved protocol (anchor.href, already absolutized by the browser)
+        // decides: allowlisted protocols open externally, pure fragment
+        // links keep their in-document navigation, and everything else
+        // (javascript:, data:, file:, custom app schemes, ...) is blocked.
         const handleClick = (e: MouseEvent) => {
           const anchor = (e.target as HTMLElement | null)?.closest('a')
-          if (anchor) {
-            const href = anchor.getAttribute('href')
-            if (href && !href.startsWith('#') && !href.startsWith('javascript:')) {
-              e.preventDefault()
-              e.stopPropagation()
-              window.open(anchor.href, '_blank', 'noopener,noreferrer')
-            }
+          if (!anchor) return
+
+          const safeHref = resolveSafeExternalHref(anchor.href)
+          if (safeHref) {
+            e.preventDefault()
+            e.stopPropagation()
+            window.open(safeHref, '_blank', 'noopener,noreferrer')
+            return
+          }
+
+          const rawHref = (anchor.getAttribute('href') ?? '').trim()
+          if (!rawHref.startsWith('#')) {
+            e.preventDefault()
+            e.stopPropagation()
           }
         }
 
@@ -507,10 +551,10 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
                 x: screenX,
                 y: screenY,
                 selectedText: sel,
-                anchorHref:
-                  anchorHref && !anchorHref.startsWith('javascript:')
-                    ? anchor?.href || anchorHref
-                    : '',
+                // Only forward allowlisted resolved protocols to the host
+                // menu; unsafe schemes (javascript:, data:, file:, ...) are
+                // dropped instead of being opened from the menu.
+                anchorHref: anchor ? (resolveSafeExternalHref(anchor.href) ?? '') : '',
                 anchorText,
                 imgSrc: imgSrc ? img?.src || imgSrc : '',
                 copyableText,

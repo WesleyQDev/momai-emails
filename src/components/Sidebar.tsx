@@ -72,11 +72,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onOpenCompose}
-          style={{ backgroundColor: '#C2E7FF', color: '#001d35' }}
-          className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-2xl font-semibold text-xs hover:opacity-90 active:scale-95 transition-all shadow-xs"
+          className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-2xl font-semibold text-xs bg-info text-white hover:opacity-90 active:scale-95 transition-all shadow-xs"
         >
-          <PencilSquareIcon className="w-4 h-4 stroke-2 shrink-0" style={{ color: '#001d35' }} />
-          <span style={{ color: '#001d35' }}>{t('sidebar.compose')}</span>
+          <PencilSquareIcon className="w-4 h-4 stroke-2 shrink-0" />
+          <span>{t('sidebar.compose')}</span>
         </button>
 
         {/* Folders List */}
@@ -115,22 +114,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={f.path}
                   type="button"
                   onClick={() => onSelectFolder(f.path)}
-                  style={isActive ? { backgroundColor: '#D3E3FD', color: '#001d35' } : undefined}
                   className={`w-full flex items-center justify-between px-3 py-2 rounded-full text-xs font-medium transition-colors ${
                     isActive
-                      ? 'font-bold'
+                      ? 'font-bold bg-info/15 text-text'
                       : 'text-text-muted hover:text-text hover:bg-input/60'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 truncate">
                     <Icon
-                      className={`w-4 h-4 shrink-0 ${isActive ? 'stroke-2' : 'text-text-muted'}`}
-                      style={isActive ? { color: '#0b57d0' } : undefined}
+                      className={`w-4 h-4 shrink-0 ${isActive ? 'stroke-2 text-info' : 'text-text-muted'}`}
                     />
-                    <span
-                      className={`truncate ${isActive ? 'font-bold' : ''}`}
-                      style={isActive ? { color: '#001d35' } : undefined}
-                    >
+                    <span className={`truncate ${isActive ? 'font-bold' : ''}`}>
                       {displayName}
                     </span>
                   </div>
@@ -140,7 +134,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       className={`text-xs font-bold shrink-0 ${
                         isActive ? '' : 'text-text-muted'
                       }`}
-                      style={isActive ? { color: '#001d35' } : undefined}
                     >
                       {displayUnread.toLocaleString(locale)}
                     </span>

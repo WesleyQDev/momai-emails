@@ -5,6 +5,7 @@
 // - Select inline image + Delete / Backspace -> removes the selected image
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import {
   XMarkIcon,
   MinusIcon,
@@ -48,6 +49,7 @@ class LocalFallbackStore {
 }
 const ScopedHistoryStore = (sdk as any)?.ScopedHistoryStore || (typeof window !== 'undefined' && (window as any).MomAISDK?.ScopedHistoryStore) || LocalFallbackStore
 import ContextMenu from './ContextMenu'
+import { getHostOverlayRoot } from './overlay-root'
 import { useExtensionLocale } from '../services/i18n'
 import { closeAndSaveDraftInBackground } from '../services/draft'
 import { closeAndSendInBackground } from '../services/send'
@@ -312,6 +314,10 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   const [isDraggingOver, setIsDraggingOver] = useState(false)
   const [isProcessingAttachments, setIsProcessingAttachments] = useState(false)
   const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null)
+  // Host overlay root for the full-area image lightbox (content area only,
+  // never over the host sidebar/title bar). Read once on mount, like
+  // ConfirmDialog, so the portal target never changes mid-session.
+  const [overlayRoot] = useState<HTMLElement | null>(() => getHostOverlayRoot())
   const [selectedInlineImg, setSelectedInlineImg] = useState<HTMLImageElement | null>(null)
   const dragCounter = useRef(0)
   // Tracks which initialData was applied, so account refreshes never reset the editor.
@@ -1011,6 +1017,39 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
 
   if (!isOpen) return null
 
+  // Full-area image lightbox: portalized into the host overlay root (or body
+  // as an `absolute inset-0` fallback) so it covers the content area only,
+  // never the host sidebar/title bar.
+  const imageLightbox = previewImage ? (
+    <div
+      onClick={() => setPreviewImage(null)}
+      className="absolute inset-0 z-[60] bg-bg/80 backdrop-blur-sm flex items-center justify-center p-6 animate-fade-in cursor-zoom-out"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-card border border-border rounded-2xl shadow-glass-lg max-w-2xl max-h-[80vh] overflow-hidden flex flex-col cursor-default animate-scale-up"
+      >
+        <div className="flex items-center justify-between px-4 py-2.5 bg-sidebar border-b border-border select-none">
+          <span className="text-xs font-semibold text-text truncate">{previewImage.name}</span>
+          <button
+            type="button"
+            onClick={() => setPreviewImage(null)}
+            className="p-1 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors"
+          >
+            <XMarkIcon className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-4 flex items-center justify-center overflow-auto bg-sidebar/20">
+          <img
+            src={previewImage.url}
+            alt={previewImage.name}
+            className="max-h-[60vh] max-w-full object-contain rounded-lg shadow-sm"
+          />
+        </div>
+      </div>
+    </div>
+  ) : null
+
   return (
     <div
       onDragEnter={handleDragEnter}
@@ -1088,11 +1127,8 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       )}
 
       {/* Header Bar */}
-      <div
-        style={{ backgroundColor: '#F2F6FC', color: '#041e49' }}
-        className="flex items-center justify-between px-4 py-2.5 border-b border-border select-none"
-      >
-        <span className="text-xs font-semibold truncate" style={{ color: '#041e49' }}>
+      <div className="flex items-center justify-between px-4 py-2.5 border-b border-border bg-sidebar text-text select-none">
+        <span className="text-xs font-semibold truncate">
           {subject.trim() ? subject : t('composer.newMessage')}
         </span>
 
@@ -1100,8 +1136,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
           <button
             type="button"
             onClick={() => setIsMinimized(!isMinimized)}
-            className="p-1 rounded hover:bg-black/5 transition-colors"
-            style={{ color: '#041e49' }}
+            className="p-1 rounded hover:bg-input text-text-muted hover:text-text transition-colors"
             title={isMinimized ? t('composer.restore') : t('composer.minimize')}
           >
             <MinusIcon className="w-3.5 h-3.5" />
@@ -1110,8 +1145,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
           <button
             type="button"
             onClick={handleCloseSaveDraft}
-            className="p-1 rounded hover:bg-black/5 transition-colors"
-            style={{ color: '#041e49' }}
+            className="p-1 rounded hover:bg-input text-text-muted hover:text-text transition-colors"
             title={t('composer.close')}
           >
             <XMarkIcon className="w-3.5 h-3.5" />
@@ -1472,36 +1506,8 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
         </form>
       )}
 
-      {/* Image Lightbox Preview Modal */}
-      {previewImage && (
-        <div
-          onClick={() => setPreviewImage(null)}
-          className="fixed inset-0 z-60 bg-bg/80 backdrop-blur-sm flex items-center justify-center p-6 animate-fade-in cursor-zoom-out"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-card border border-border rounded-2xl shadow-glass-lg max-w-2xl max-h-[80vh] overflow-hidden flex flex-col cursor-default animate-scale-up"
-          >
-            <div className="flex items-center justify-between px-4 py-2.5 bg-sidebar border-b border-border select-none">
-              <span className="text-xs font-semibold text-text truncate">{previewImage.name}</span>
-              <button
-                type="button"
-                onClick={() => setPreviewImage(null)}
-                className="p-1 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors"
-              >
-                <XMarkIcon className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 flex items-center justify-center overflow-auto bg-sidebar/20">
-              <img
-                src={previewImage.url}
-                alt={previewImage.name}
-                className="max-h-[60vh] max-w-full object-contain rounded-lg shadow-sm"
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Image Lightbox Preview Modal (portalized full-area overlay) */}
+      {imageLightbox && createPortal(imageLightbox, overlayRoot ?? document.body)}
 
       {/* Body Editor Context Menu (Right Click) */}
       {bodyContextMenu && bodyContextMenu.visible && (

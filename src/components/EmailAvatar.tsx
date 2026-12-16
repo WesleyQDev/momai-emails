@@ -2,41 +2,13 @@
 // Sender avatar with authentic Gmail Material colors and domain logo resolution (Correios, Google, etc.)
 
 import React, { useState } from 'react'
+import { GMAIL_PALETTE, GMAIL_PALETTE_FALLBACK } from '../services/gmail-palette'
 
 interface EmailAvatarProps {
   name?: string
   address?: string
   size?: 'sm' | 'md' | 'lg'
   className?: string
-}
-// Authentic Gmail Material color palette per letter (exact match with Gmail mobile & web)
-const GMAIL_PALETTE: Record<string, string> = {
-  A: '#1A73E8', // Blue
-  B: '#0288D1', // Cyan
-  C: '#E8710A', // Orange (exact Indeed / Candidate-se in Gmail)
-  D: '#7B1FA2', // Purple
-  E: '#D93025', // Red
-  F: '#C2185B', // Deep Pink
-  G: '#1E8E3E', // Green
-  H: '#F29900', // Amber
-  I: '#00897B', // Teal
-  J: '#8E24AA', // Violet
-  K: '#5C6BC0', // Indigo
-  L: '#0288D1', // Light Blue
-  M: '#F9AB00', // Yellow / Gold (exact "eu, Mail" in Gmail)
-  N: '#00897B', // Teal (exact "noreply" in Gmail)
-  O: '#E8710A', // Orange
-  P: '#C2185B', // Pink
-  Q: '#7B1FA2', // Purple
-  R: '#D93025', // Red
-  S: '#1A73E8', // Blue
-  T: '#1E8E3E', // Green
-  U: '#F29900', // Amber
-  V: '#00897B', // Teal
-  W: '#5C6BC0', // Indigo
-  X: '#8E24AA', // Violet
-  Y: '#F9AB00', // Gold
-  Z: '#E8710A'  // Orange
 }
 
 // Extract domain from address
@@ -123,7 +95,7 @@ export const EmailAvatar: React.FC<EmailAvatarProps> = ({
   }[size]
 
   // Exact Gmail Material solid color circle with white bold letter
-  const bgColor = GMAIL_PALETTE[initial] || '#1A73E8'
+  const bgColor = GMAIL_PALETTE[initial] || GMAIL_PALETTE_FALLBACK
 
   // If company logo is detected and hasn't failed to load
   if (companyDomain && !imageError) {
