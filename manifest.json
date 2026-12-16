@@ -2,12 +2,6 @@
   "id": "momai-emails",
   "name": "MomAI E-mails",
   "is_official": true,
-  "icon_bg": "#2563EB",
-  "app_icon": "app.png",
-  "icon": "icon.svg",
-  "sidebar_icon": "icon.svg",
-  "sidebar_icon_essential": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect width=\"20\" height=\"16\" x=\"2\" y=\"4\" rx=\"2\"/><path d=\"m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7\"/></svg>",
-  "sidebar": true,
   "description": "Leia, envie e organize seus e-mails por voz ou texto, sem abrir o navegador.",
   "category": "communication",
   "tags": [
@@ -1075,11 +1069,15 @@
   "storage": {
     "description": "Guarda suas contas e mensagens neste computador, com as senhas protegidas.",
     "locations": [
-      "accounts.json.enc"
+      "accounts.json.enc",
+      "remembered-passwords.json.enc",
+      "notify-prefs.json",
+      "avatar_*",
+      "cache/attachments/**"
     ]
   },
   "theme": {
     "gradient": "from-blue-500 to-indigo-600",
-    "accent": "blue"
+    "accent": "violet"
   }
 }
