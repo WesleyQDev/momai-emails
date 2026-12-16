@@ -3,39 +3,26 @@
 
 import React, { useState, useEffect, useCallback, useTransition, useRef } from 'react'
 import sdk, { useExtensionVisibility, useWarmup } from 'momai:sdk'
-import { useExtensionEvents } from 'momai:events'
 import { emailApi } from './services/api'
 import { emailStorageCache } from './services/cache'
 import { loadEmailSettings, saveEmailSettings, unreadWindowMs, type EmailSettings as EmailSettingsState } from './services/settings'
 import { adjustFolderUnread, getFolderDisplayUnread, syncInboxPrimaryUnread } from './services/unread-today'
-import { classifyEmailCategory, shouldNotifyForCategory } from './services/email-categories'
+import { classifyEmailCategory } from './services/email-categories'
 import { EMAIL_PAGE_SIZE, INBOX_FIRST_LOAD_LIMIT, INBOX_CATEGORY_FIRST_LOAD, nextFreshRunLength, type FreshRunState } from './services/paging'
 import {
   dedupeFoldersByRole,
   getStarredMessages,
-  isArchiveFolder,
   isDraftsFolder,
-  isTrashFolder,
   isVirtualStarredFolder,
   resolveDraftsPath,
-  resolveInboxPath,
-  isInboxFolder,
-  mergeWithDefaultFolders,
-  getDefaultFolders,
-  resolveArchivePath,
-  DEFAULT_STATIC_FOLDERS
+  isInboxFolder
 } from './services/folders'
-import { buildPendingDraft, removePendingDrafts, rememberDraftMessage, forgetDraftMessage } from './services/draft'
-import {
-  archiveMessageKey,
-  setArchiveOrigin,
-  getArchiveOrigin,
-  clearArchiveOrigin
-} from './services/archive-origins'
-import { FolderPrewarmer, mergeFolderMessages, sortMessagesNewestFirst, PREWARM_THROTTLE_MS } from './services/prewarm'
+import { buildPendingDraft, removePendingDrafts } from './services/draft'
+import { FolderPrewarmer, mergeFolderMessages, sortMessagesNewestFirst } from './services/prewarm'
 import { getThreadMessagesForEmail } from './services/threads'
 import { BodyPrefetcher, BODY_PREFETCH_PER_FOLDER } from './services/body-prefetch'
-import type { PublicEmailAccount, EmailFolder, EmailMessage, EmailAttachment, SendEmailPayload } from './services/types'
+import type { EmailFolder, EmailMessage, EmailAttachment, SendEmailPayload } from './services/types'
+import type { LoadEmailsFn } from './hooks/types'
 import { useExtensionLocale } from './services/i18n'
 import { EmailsHeader } from './components/EmailsHeader'
 import { ConnectAccountView } from './components/ConnectAccountView'
@@ -45,22 +32,31 @@ import { EmailReader } from './components/EmailReader'
 import { EmailComposer } from './components/EmailComposer'
 import { EmailSettings } from './components/EmailSettings'
 import { PROVIDERS, detectProviderFromEmail } from './services/providers'
-import { shouldAcceptAccountsResponse } from './services/accounts-sync'
 import { evaluateFolderLoad } from './services/folder-load'
 import { nextAutoRetryDelay } from './services/auto-retry'
+import {
+  LruMap,
+  MAX_EMAIL_BODY_CACHE_ENTRIES,
+  MAX_FOLDER_CACHE_ENTRIES
+} from './services/lru'
+import { useAccounts } from './hooks/useAccounts'
+import { useFolders } from './hooks/useFolders'
+import { useRealtimeEvents } from './hooks/useRealtimeEvents'
+import { useMessageActions } from './hooks/useMessageActions'
 
 export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsActive = true }) => {
   const isActive = useExtensionVisibility(propIsActive, 'momai-emails')
   const [, startTransition] = useTransition()
   const { t } = useExtensionLocale()
 
-  // In-memory SWR caches & request tracking
-  const folderCacheRef = useRef<Map<string, EmailMessage[]>>(new Map())
-  const emailBodyCacheRef = useRef<Map<string, EmailMessage>>(new Map())
+  // In-memory SWR caches & request tracking (bounded so long sessions stay small)
+  const folderCacheRef = useRef(new LruMap<string, EmailMessage[]>(MAX_FOLDER_CACHE_ENTRIES))
+  const emailBodyCacheRef = useRef(new LruMap<string, EmailMessage>(MAX_EMAIL_BODY_CACHE_ENTRIES))
   const bodyPrefetcherRef = useRef(new BodyPrefetcher())
-  const notifiedEmailsRef = useRef<Set<string>>(new Set())
-  const burstReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const currentReqSeqRef = useRef(0)
+  // Selection sequence so a slow readEmail for a previous message never
+  // overwrites/clears the loading state of a newer selection.
+  const openSequenceRef = useRef(0)
   const prewarmerRef = useRef(new FolderPrewarmer())
   // Contiguous server run per account+folder: how many of the newest messages
   // were fetched in one unbroken window. Drives load-more offsets; never use
@@ -68,36 +64,24 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
   // messages outside the window (each one would permanently skip a newer
   // message on the server).
   const serverRunRef = useRef<FreshRunState | null>(null)
+  const loadEmailsRef = useRef<LoadEmailsFn | null>(null)
 
-  // Accounts state (initialized immediately from persistent cache if available)
-  const [accounts, setAccounts] = useState<PublicEmailAccount[]>(() => {
-    return emailStorageCache.getAccounts() || []
-  })
-  const [activeAccountId, setActiveAccountId] = useState<string | null>(() => {
-    const cachedAccs = emailStorageCache.getAccounts() || []
-    const active = cachedAccs.find((a) => a.active) || cachedAccs[0]
-    return active ? active.id : null
-  })
-  const [isAddingAccount, setIsAddingAccount] = useState(false)
-  const [accountsLoading, setAccountsLoading] = useState(() => {
-    return (emailStorageCache.getAccounts() || []).length === 0
-  })
-  const accountsRef = useRef<PublicEmailAccount[]>([])
-  accountsRef.current = accounts
-  const emptyRetryRef = useRef(0)
-  const loadAccountsRef = useRef<(opts?: { allowEmpty?: boolean }) => Promise<void>>(async () => {})
+  const {
+    accounts,
+    activeAccountId,
+    accountsLoading,
+    activeAccountIdRef,
+    isAddingAccount,
+    setIsAddingAccount,
+    setActiveAccountId,
+    loadAccounts,
+    loadAccountsRef,
+    markAccountActive
+  } = useAccounts()
 
-  // Folders state (initialized immediately from persistent cache or default folders so they never disappear on reload)
-  const [folders, setFolders] = useState<EmailFolder[]>(() => {
-    const cachedAccs = emailStorageCache.getAccounts() || []
-    const active = cachedAccs.find((a) => a.active) || cachedAccs[0]
-    if (active) {
-      const cached = emailStorageCache.getFolders(active.id)
-      if (cached && cached.length > 0) return mergeWithDefaultFolders(cached)
-    }
-    return getDefaultFolders()
-  })
   const [activeFolder, setActiveFolder] = useState('INBOX')
+  const activeFolderRef = useRef('INBOX')
+  activeFolderRef.current = activeFolder
   const [activeCategory, setActiveCategory] = useState<'primary' | 'promotions' | 'social' | 'updates'>('primary')
   const activeCategoryRef = useRef(activeCategory)
   activeCategoryRef.current = activeCategory
@@ -128,11 +112,28 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
   const [composeInitialData, setComposeInitialData] = useState<Partial<SendEmailPayload> | undefined>(undefined)
   const [draftNotice, setDraftNotice] = useState<'saving' | 'saved' | 'failed' | null>(null)
   const [sendNotice, setSendNotice] = useState<'sending' | 'sent' | 'failed' | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   // Gear-menu preferences (Primary-only alerts + Gmail category tabs)
   const [settings, setSettings] = useState<EmailSettingsState>(() => loadEmailSettings())
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
   const [syncing, setSyncing] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+
+  // Folders state & loader (initialized from cache/defaults, SWR background sync)
+  const { folders, setFolders, foldersRef, currentFoldersSeqRef, loadFolders } = useFolders({
+    activeAccountIdRef,
+    activeFolderRef,
+    settingsRef,
+    loadAccountsRef,
+    loadEmailsRef,
+    prewarmerRef,
+    bodyPrefetcherRef,
+    folderCacheRef,
+    setActiveFolder,
+    setSelectedEmail
+  })
 
   const handleSettingsChange = useCallback((patch: Partial<EmailSettingsState>) => {
     setSettings((prev) => {
@@ -191,59 +192,6 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     }
   }, [])
 
-  // 1. Load accounts on startup (and keep persistent cache up to date).
-  // An empty worker reply while accounts are known means the worker has not
-  // finished loading yet, so it is ignored (with a short retry) instead of
-  // flashing the provider onboarding view.
-  const loadAccounts = useCallback(async (opts?: { allowEmpty?: boolean }) => {
-    let settled = false
-    try {
-      const res = await emailApi.listAccounts()
-      if (res && Array.isArray(res.accounts)) {
-        const cached = emailStorageCache.getAccounts()
-        const known = cached && cached.length > 0 ? cached : accountsRef.current
-        if (!shouldAcceptAccountsResponse(res.accounts, known, opts?.allowEmpty)) {
-          if (emptyRetryRef.current < 4) {
-            emptyRetryRef.current += 1
-            setTimeout(() => {
-              loadAccountsRef.current?.()
-            }, 1500)
-            return
-          }
-          // After exhausting the startup grace retries, accept the empty
-          // response so the UI never stays trapped on a stale cached account.
-        }
-        emptyRetryRef.current = 0
-        settled = true
-        emailStorageCache.setAccounts(res.accounts)
-        startTransition(() => {
-          setAccounts(res.accounts)
-          setActiveAccountId((prev) => {
-            if (prev && res.accounts.some((a) => a.id === prev)) return prev
-            const active = res.accounts.find((a) => a.active) || res.accounts[0]
-            return active ? active.id : null
-          })
-        })
-      }
-    } catch (err) {
-      console.error('[momai-emails] Error loading accounts:', err)
-      settled = true
-    } finally {
-      if (settled) setAccountsLoading(false)
-    }
-  }, [])
-  loadAccountsRef.current = loadAccounts
-
-  useEffect(() => {
-    loadAccounts()
-  }, [loadAccounts])
-
-  const currentFoldersSeqRef = useRef(0)
-  const activeAccountIdRef = useRef<string | null>(activeAccountId)
-  activeAccountIdRef.current = activeAccountId
-  const activeFolderRef = useRef<string>(activeFolder)
-  activeFolderRef.current = activeFolder
-
   // Automatic recovery for a failed folder load: retried on its own with
   // backoff, so a transient IMAP failure never waits for a manual click.
   const [autoRetrying, setAutoRetrying] = useState(false)
@@ -251,16 +199,6 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
   const autoRetryAttemptRef = useRef(0)
   const isActiveRef = useRef(isActive)
   isActiveRef.current = isActive
-  const loadEmailsRef = useRef<
-    | ((
-        folder?: string,
-        accId?: string | null,
-        silent?: boolean,
-        forceRefresh?: boolean,
-        category?: 'primary' | 'promotions' | 'social' | 'updates'
-      ) => Promise<void>)
-    | null
-  >(null)
 
   const cancelAutoRetry = useCallback(() => {
     if (autoRetryTimerRef.current) {
@@ -305,94 +243,6 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     []
   )
 
-  // 2. Load folders when active account changes (immediate 0ms cached display + background sync)
-  const loadFolders = useCallback(async (accId = activeAccountIdRef.current) => {
-    if (!accId) return
-    const reqSeq = ++currentFoldersSeqRef.current
-    const cached = emailStorageCache.getFolders(accId)
-    const windowMs = unreadWindowMs(settings.unreadWindowHours)
-    if (cached && cached.length > 0) {
-      let deduped = mergeWithDefaultFolders(cached)
-      const inboxCached = emailStorageCache.getFolderEmails(accId, resolveInboxPath(deduped))
-      if (inboxCached && inboxCached.length > 0) {
-        deduped = syncInboxPrimaryUnread(deduped, inboxCached, settings.showCategoryTabs, windowMs)
-      }
-      setFolders(deduped)
-    } else if (accId === activeAccountIdRef.current) {
-      setFolders(getDefaultFolders())
-    }
-
-    try {
-      const res = await emailApi.listFolders(accId)
-      if (reqSeq !== currentFoldersSeqRef.current || accId !== activeAccountIdRef.current) return
-      if (res && !res.ok && (res as any).errorCode === 'no_account') {
-        void loadAccountsRef.current?.({ allowEmpty: true })
-        return
-      }
-      if (res && res.ok && Array.isArray(res.folders)) {
-        let folders = mergeWithDefaultFolders(res.folders)
-        const inboxCached = emailStorageCache.getFolderEmails(accId, resolveInboxPath(folders))
-        if (inboxCached && inboxCached.length > 0) {
-          folders = syncInboxPrimaryUnread(folders, inboxCached, settings.showCategoryTabs, windowMs)
-        }
-        emailStorageCache.setFolders(accId, folders)
-        setFolders(folders)
-
-        // Start gentle sequential background pre-warming for folders
-        prewarmerRef.current.start({
-          accountId: accId,
-          folders,
-          isCached: (folderPath, aId) => {
-            const key = `${aId}:${folderPath}`
-            return folderCacheRef.current.has(key) || (emailStorageCache.getFolderEmails(aId, folderPath) !== null)
-          },
-          fetchEmails: async (folderPath, aId) => {
-            const limit = isInboxFolder(folderPath) ? INBOX_FIRST_LOAD_LIMIT : PAGE_SIZE
-            return emailApi.listEmails(folderPath, aId, limit, false, 0)
-          },
-          onFolderLoaded: (folderPath, aId, msgs) => {
-            const key = `${aId}:${folderPath}`
-            const existing =
-              folderCacheRef.current.get(key) ||
-              emailStorageCache.getFolderEmails(aId, folderPath) ||
-              []
-            const merged = mergeFolderMessages(existing, msgs)
-            folderCacheRef.current.set(key, merged)
-            emailStorageCache.setFolderEmails(aId, folderPath, merged)
-            if (isInboxFolder(folderPath)) {
-              bodyPrefetcherRef.current.enqueue(aId, merged.slice(0, Math.min(3, BODY_PREFETCH_PER_FOLDER)))
-              setFolders((prevFolders) => {
-                const updated = syncInboxPrimaryUnread(prevFolders, merged, settings.showCategoryTabs, windowMs)
-                emailStorageCache.setFolders(aId, updated)
-                return updated
-              })
-            }
-          },
-          throttleMs: PREWARM_THROTTLE_MS
-        })
-
-        // A selected duplicate disappears from the unified list: follow the surviving same-role folder.
-        const current = activeFolderRef.current
-        const stillListed = folders.some((f) => f.path.toLowerCase() === current.toLowerCase())
-        if (!stillListed && !isVirtualStarredFolder(current, res.folders)) {
-          const rawRole =
-            DEFAULT_STATIC_FOLDERS.find((f) => f.path.toLowerCase() === current.toLowerCase())?.role ||
-            res.folders.find((f) => f.path.toLowerCase() === current.toLowerCase())?.role
-          const sameRole = rawRole ? folders.find((f) => f.role === rawRole) : undefined
-          activeFolderRef.current = sameRole ? sameRole.path : 'INBOX'
-          setActiveFolder(activeFolderRef.current)
-          setSelectedEmail(null)
-          if (sameRole && sameRole.path.toLowerCase() !== current.toLowerCase()) {
-            loadEmails(sameRole.path, accId)
-          }
-        }
-      }
-    } catch (err) {
-      if (reqSeq !== currentFoldersSeqRef.current) return
-      console.error('[momai-emails] Error loading folders:', err)
-    }
-  }, [])
-
   // Clear sidebar unread badge ONLY when user is actively viewing this extension page
   useEffect(() => {
     if (isActive) {
@@ -414,6 +264,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
   const [hasMoreMessages, setHasMoreMessages] = useState(false)
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false)
   const [isSearchMode, setIsSearchMode] = useState(false)
+  const [serverTotal, setServerTotal] = useState<number | null>(null)
   const [page, setPage] = useState(0)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -421,16 +272,11 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
   useEffect(() => {
     return () => {
       if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
-      if (burstReloadTimerRef.current) clearTimeout(burstReloadTimerRef.current)
       if (autoRetryTimerRef.current) clearTimeout(autoRetryTimerRef.current)
     }
   }, [])
 
   const PAGE_SIZE = EMAIL_PAGE_SIZE
-
-  // Mirror of the server folder list for async callbacks without re-creating them.
-  const foldersRef = useRef<EmailFolder[]>(folders)
-  foldersRef.current = folders
 
   const viewingFavorites = isVirtualStarredFolder(activeFolder, folders)
 
@@ -454,41 +300,21 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     return getStarredMessages(collected)
   }, [])
 
-  // Real IMAP folder owning a message (the favorites view is virtual).
-  const sourceFolderOf = (id: string): string => {
-    const found =
-      messages.find((m) => m.id === id) || (selectedEmail?.id === id ? selectedEmail : null)
-    return found?.folder || activeFolder
-  }
-
-  // Keep the owning folder cache in sync when acting from the virtual favorites view.
-  const syncOriginCache = (originFolder: string, id: string, patch: Partial<EmailMessage> | null) => {
-    if (!activeAccountId) return
-    const key = `${activeAccountId}:${originFolder}`
-    const originList =
-      folderCacheRef.current.get(key) ||
-      emailStorageCache.getFolderEmails(activeAccountId, originFolder) ||
-      []
-    const synced = patch
-      ? originList.map((m) => (m.id === id ? { ...m, ...patch } : m))
-      : originList.filter((m) => m.id !== id)
-    folderCacheRef.current.set(key, synced)
-    emailStorageCache.setFolderEmails(activeAccountId, originFolder, synced)
-  }
-
   const isDraftsFolderPath = (folderPath: string, folderList: EmailFolder[] = folders): boolean => {
     const match = folderList.find((f) => f.path.toLowerCase() === folderPath.toLowerCase())
     return isDraftsFolder(folderPath, match?.role)
   }
 
-  const handleOpenDraft = async (msg: EmailMessage) => {
+  const handleOpenDraft = async (msg: EmailMessage, openSeq: number) => {
     const accId = activeAccountId || undefined
     const originFolder = msg.folder || activeFolder
+    let initialData: Partial<SendEmailPayload>
     try {
       const res = await emailApi.readEmail(msg.id, originFolder, accId, false)
+      if (openSeq !== openSequenceRef.current) return
       const full = res?.ok && res.email ? res.email : msg
       const toAddrs = Array.isArray(full.to) ? full.to.map((a: any) => a.address || a).join(', ') : String((msg as any).to || '')
-      setComposeInitialData({
+      initialData = {
         accountId: activeAccountId || undefined,
         to: typeof toAddrs === 'string' && toAddrs ? toAddrs : '',
         cc: Array.isArray(full.cc) ? full.cc.map((a: any) => a.address || a).join(', ') : undefined,
@@ -499,9 +325,10 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
         draftId: String(msg.id),
         draftFolder: originFolder,
         draftUid: typeof msg.uid === 'number' ? msg.uid : undefined
-      })
+      }
     } catch {
-      setComposeInitialData({
+      if (openSeq !== openSequenceRef.current) return
+      initialData = {
         accountId: activeAccountId || undefined,
         to: '',
         subject: msg.subject || '',
@@ -509,8 +336,9 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
         draftId: String(msg.id),
         draftFolder: originFolder,
         draftUid: typeof msg.uid === 'number' ? msg.uid : undefined
-      })
+      }
     }
+    setComposeInitialData(initialData)
     setSelectedEmail(null)
     setIsComposeOpen(true)
   }
@@ -637,6 +465,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
           length: nextFreshRunLength(prevRun?.length ?? null, prevRun?.total ?? null, stampedMessages.length, newTotal),
           total: newTotal
         }
+        setServerTotal(newTotal)
         setHasMoreMessages(Boolean(res.hasMore))
 
         if (isInboxFolder(folder)) {
@@ -659,7 +488,9 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
         setMessagesError(t('page.errors.connection'))
         scheduleAutoRetry(folder, accId, category)
       } finally {
-        setLoadingMessages(false)
+        // Only the still-current request may settle the spinner; a newer
+        // folder/account/search load owns it otherwise.
+        if (reqSeq === currentReqSeqRef.current) setLoadingMessages(false)
       }
     },
     [cancelAutoRetry, loadFolders, readCachedStarred, scheduleAutoRetry, settings.showCategoryTabs, settings.unreadWindowHours, t]
@@ -695,11 +526,14 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
 
       if (res && res.ok && Array.isArray(res.messages) && res.messages.length > 0) {
         const stampedNew = res.messages.map((m: EmailMessage) => ({ ...m, accountId: m.accountId || currentAccId }))
+        const nextTotal =
+          typeof res.total === 'number' ? res.total : prevRun?.total ?? offset + res.messages.length
         serverRunRef.current = {
           key: runKey,
           length: (prevRun ? prevRun.length : offset) + res.messages.length,
-          total: typeof res.total === 'number' ? res.total : prevRun?.total ?? offset + res.messages.length
+          total: nextTotal
         }
+        setServerTotal(nextTotal)
         setMessages((prevMessages) => {
           const validPrev = prevMessages.filter((m) => !m.accountId || m.accountId === currentAccId)
           const existingIds = new Set(validPrev.map((m) => m.id))
@@ -730,6 +564,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
 
     if (query.trim()) {
+      openSequenceRef.current++
       setSelectedEmail(null)
     }
 
@@ -770,13 +605,16 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     const scheduledFolder = activeFolder
     searchTimerRef.current = setTimeout(async () => {
       if (!scheduledAccount) return
+      const reqSeq = ++currentReqSeqRef.current
       setIsSearchMode(true)
       setLoadingMessages(true)
       setHasMoreMessages(false)
       try {
         const res = await emailApi.searchEmails(query.trim(), scheduledFolder, scheduledAccount)
-        // Discard results if the user switched account/folder meanwhile.
+        // Discard results if the user switched account/folder meanwhile or a
+        // newer load/search owns the list now.
         if (
+          reqSeq !== currentReqSeqRef.current ||
           activeAccountIdRef.current !== scheduledAccount ||
           activeFolderRef.current !== scheduledFolder
         ) {
@@ -790,8 +628,8 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
       } catch {
         // Keep the previous list on failure instead of blanking it.
       } finally {
-        // Always settle even when the account or folder moved mid-search.
-        setLoadingMessages(false)
+        // Only settle the spinner when this search is still the current request.
+        if (reqSeq === currentReqSeqRef.current) setLoadingMessages(false)
       }
     }, 500)
   }, [activeAccountId, activeFolder])
@@ -865,111 +703,22 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     }
   }, [activeAccountId, settings.showCategoryTabs])
 
-  // 4. Real-time updates: listen to new incoming emails and dispatch native OS notification
-  useExtensionEvents({
-    onEvent: (event: any) => {
-      if (!event || event.eventType !== 'new_email') return
-      const { accountId, subject, from, messageId } = event.data || {}
-
-      // Extrai apenas o nome do remetente limpo para a notificação
-      let senderName = t('notifications.newEmail')
-      if (typeof from === 'object' && from !== null) {
-        senderName = from.name || from.address || t('notifications.newEmail')
-      } else if (typeof from === 'string' && from) {
-        const match = from.match(/^([^<]+)<.*>$/)
-        senderName = match ? match[1].trim().replace(/^["']|["']$/g, '') : from
-      }
-
-      // Deduplicação rigorosa para evitar notificações ou logs repetidos
-      const dedupeKey =
-        messageId ||
-        event.data?.uid ||
-        `${accountId || ''}:${senderName}:${subject || ''}:${event.data?.date || ''}`
-      if (dedupeKey) {
-        if (notifiedEmailsRef.current.has(dedupeKey)) {
-          return
-        }
-        notifiedEmailsRef.current.add(dedupeKey)
-        if (notifiedEmailsRef.current.size > 200) {
-          const first = notifiedEmailsRef.current.values().next().value
-          if (first) notifiedEmailsRef.current.delete(first)
-        }
-      }
-
-      // If the incoming email belongs to the active account, merge it immediately
-      // into the inbox view and then refresh inbox + folders sequentially.
-      if (accountId === activeAccountId) {
-        const incoming = event.data?.email as EmailMessage | undefined
-        if (incoming && (incoming.id || incoming.uid)) {
-          const normalizedMsg: EmailMessage = {
-            ...incoming,
-            id: String(incoming.id || incoming.uid),
-            accountId: incoming.accountId || accountId,
-            folder: incoming.folder || 'INBOX'
-          }
-          const inboxPath = resolveInboxPath(foldersRef.current) || 'INBOX'
-          const msgCat = classifyEmailCategory(normalizedMsg)
-          const baseKey = `${accountId}:${inboxPath}`
-          const prevBase =
-            folderCacheRef.current.get(baseKey) ||
-            emailStorageCache.getFolderEmails(accountId, inboxPath) ||
-            []
-          const mergedBase = sortMessagesNewestFirst(mergeFolderMessages(prevBase, [normalizedMsg], 500))
-          folderCacheRef.current.set(baseKey, mergedBase)
-          emailStorageCache.setFolderEmails(accountId, inboxPath, mergedBase)
-
-          const catKey = `${accountId}:${inboxPath}:${msgCat}`
-          const prevCat =
-            folderCacheRef.current.get(catKey) ||
-            emailStorageCache.getFolderEmails(accountId, inboxPath, msgCat) ||
-            []
-          const mergedCat = sortMessagesNewestFirst(mergeFolderMessages(prevCat, [normalizedMsg], 500))
-          folderCacheRef.current.set(catKey, mergedCat)
-          emailStorageCache.setFolderEmails(accountId, inboxPath, mergedCat, msgCat)
-
-          if (
-            isInboxFolder(activeFolderRef.current) &&
-            !isSearchMode &&
-            (!settings.showCategoryTabs || activeCategoryRef.current === msgCat)
-          ) {
-            setMessages((prev) => sortMessagesNewestFirst(mergeFolderMessages(prev, [normalizedMsg], 500)))
-          }
-
-          setFolders((prevFolders) => {
-            const updated = syncInboxPrimaryUnread(
-              prevFolders,
-              mergedBase,
-              settings.showCategoryTabs,
-              unreadWindowMs(settings.unreadWindowHours)
-            )
-            emailStorageCache.setFolders(accountId, updated)
-            return updated
-          })
-        }
-
-        if (burstReloadTimerRef.current) clearTimeout(burstReloadTimerRef.current)
-        burstReloadTimerRef.current = setTimeout(async () => {
-          burstReloadTimerRef.current = null
-          const currentAcc = activeAccountIdRef.current
-          if (!currentAcc) return
-          if (isInboxFolder(activeFolderRef.current)) {
-            const currentCat = settings.showCategoryTabs ? activeCategoryRef.current : undefined
-            await loadEmails(activeFolderRef.current, currentAcc, true, false, currentCat)
-          }
-          await loadFolders(currentAcc)
-        }, 400)
-      }
-
-      // Sidebar dot only for wanted categories (Primary-only by default)
-      if (!isActive) {
-        const category =
-          (event.data && event.data.category) ||
-          classifyEmailCategory({ from: typeof from === 'string' ? from : undefined, subject, labels: event.data?.labels })
-        if (shouldNotifyForCategory(category, loadEmailSettings().notifyPrimaryOnly)) {
-          sdk.badge.set(true, 'momai-emails')
-        }
-      }
-    }
+  // 4. Real-time updates (new_email merge + refresh + sidebar badge)
+  useRealtimeEvents({
+    activeAccountId,
+    activeAccountIdRef,
+    isActive,
+    isSearchMode,
+    t,
+    settingsRef,
+    activeFolderRef,
+    activeCategoryRef,
+    foldersRef,
+    folderCacheRef,
+    loadEmailsRef,
+    loadFolders,
+    setMessages,
+    setFolders
   })
 
   // 5. Account operations
@@ -977,6 +726,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     if (!id || id === activeAccountIdRef.current) return
     prewarmerRef.current.stop()
     bodyPrefetcherRef.current.stop()
+    openSequenceRef.current++
     activeAccountIdRef.current = id
     currentReqSeqRef.current++
     currentFoldersSeqRef.current++
@@ -992,7 +742,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
       setLoadingMoreMessages(false)
       setMessagesError(null)
       setPage(0)
-      setAccounts((prev) => prev.map((a) => ({ ...a, active: a.id === id })))
+      markAccountActive(id)
     })
 
     // Load cached folders and emails for the new account immediately in 0ms
@@ -1016,7 +766,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     try {
       await emailApi.setActiveAccount(id)
     } catch {}
-  }, [])
+  }, [markAccountActive])
 
   const handleSaveAccount = async (data: any) => {
     const res = await emailApi.addAccount(data)
@@ -1037,10 +787,43 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
   }
 
   // 6. Message actions (Instant 0ms opening via body cache + optimistic UI updates)
+  const {
+    syncOriginCache,
+    handleToggleStarred,
+    handleMarkRead,
+    handleMarkUnread,
+    handleDelete,
+    handleBatchDelete,
+    handleBatchMarkRead,
+    handleMoveEmail,
+    handleNotSpam,
+    handleRestore,
+    handleBatchRestore,
+    handleArchiveMessage,
+    handleMoveToCategory
+  } = useMessageActions({
+    activeAccountId,
+    activeFolder,
+    activeFolderRef,
+    folders,
+    messages,
+    selectedEmail,
+    viewingFavorites,
+    showCategoryTabs: settings.showCategoryTabs,
+    folderCacheRef,
+    emailBodyCacheRef,
+    setMessages,
+    setFolders,
+    setSelectedEmail,
+    loadEmailsRef,
+    reportActionError: () => setActionError(t('page.errors.actionFailed'))
+  })
+
   const handleSelectEmail = async (msg: EmailMessage) => {
+    const openSeq = ++openSequenceRef.current
     const origin = msg.folder || activeFolder
     if (isDraftsFolderPath(origin)) {
-      await handleOpenDraft(msg)
+      await handleOpenDraft(msg, openSeq)
       return
     }
     const accId = activeAccountId || undefined
@@ -1107,6 +890,9 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     }
     try {
       const res = await emailApi.readEmail(msg.id, originFolder, accId, settings.autoMarkRead)
+      // A newer selection or navigation owns the reader now: never overwrite it
+      // with this older body nor clear the newer loading state.
+      if (openSeq !== openSequenceRef.current) return
       if (res.ok && res.email) {
         const enriched = { ...res.email, read: true }
         if (accId) {
@@ -1117,313 +903,13 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
         setSelectedEmail(enriched)
       }
     } catch (err) {
-      console.error('[momai-emails] Error loading full email:', err)
+      if (openSeq === openSequenceRef.current) {
+        console.error('[momai-emails] Error loading full email:', err)
+      }
     } finally {
-      setLoadingEmailContent(false)
-    }
-  }
-
-  const handleToggleStarred = async (id: string, currentStarred: boolean) => {
-    const newStarred = !currentStarred
-    const originFolder = sourceFolderOf(id)
-    const leavingFavorites = viewingFavorites && !newStarred
-    setMessages((prev) => {
-      const starred = prev.map((m) => (m.id === id ? { ...m, starred: newStarred } : m))
-      const updated = leavingFavorites ? starred.filter((m) => m.id !== id) : starred
-      if (activeAccountId && !viewingFavorites) {
-        emailStorageCache.setFolderEmails(activeAccountId, activeFolder, updated)
+      if (openSeq === openSequenceRef.current) {
+        setLoadingEmailContent(false)
       }
-      return updated
-    })
-    if (selectedEmail?.id === id) {
-      setSelectedEmail({ ...selectedEmail, starred: newStarred })
-    }
-    // Update folder cache
-    const cacheKey = `${activeAccountId}:${activeFolder}`
-    const cached = folderCacheRef.current.get(cacheKey)
-    if (cached && !viewingFavorites) {
-      folderCacheRef.current.set(cacheKey, cached.map((m) => (m.id === id ? { ...m, starred: newStarred } : m)))
-    }
-    syncOriginCache(originFolder, id, { starred: newStarred })
-    emailApi.toggleStarred(id, newStarred, originFolder, activeAccountId || undefined).catch(() => {})
-  }
-
-  const handleMarkRead = async (id: string) => {
-    const target = messages.find((m) => m.id === id) || (selectedEmail?.id === id ? selectedEmail : null)
-    const originFolder = target?.folder || activeFolder
-    const isPrimaryTarget = !settings.showCategoryTabs || !target || classifyEmailCategory(target) === 'primary'
-    const shouldAdjust = !isInboxFolder(originFolder) || isPrimaryTarget
-    const delta = target && !target.read && shouldAdjust ? -1 : 0
-    setMessages((prev) => {
-      const updated = prev.map((m) => (m.id === id ? { ...m, read: true } : m))
-      if (activeAccountId && !viewingFavorites) {
-        emailStorageCache.setFolderEmails(activeAccountId, activeFolder, updated)
-      }
-      return updated
-    })
-    if (delta !== 0 && activeAccountId) {
-      setFolders((prev) => {
-        const updated = adjustFolderUnread(prev, originFolder, delta)
-        emailStorageCache.setFolders(activeAccountId, updated)
-        return updated
-      })
-    }
-    if (selectedEmail?.id === id) {
-      setSelectedEmail({ ...selectedEmail, read: true })
-    }
-    sdk.badge.clear('momai-emails')
-    // Update folder cache
-    const cacheKey = `${activeAccountId}:${activeFolder}`
-    const cached = folderCacheRef.current.get(cacheKey)
-    if (cached && !viewingFavorites) {
-      folderCacheRef.current.set(cacheKey, cached.map((m) => (m.id === id ? { ...m, read: true } : m)))
-    }
-    syncOriginCache(originFolder, id, { read: true })
-    emailApi.markAsRead(id, originFolder, activeAccountId || undefined).catch(() => {})
-  }
-
-  const handleMarkUnread = async (id: string) => {
-    const target = messages.find((m) => m.id === id) || (selectedEmail?.id === id ? selectedEmail : null)
-    const originFolder = target?.folder || activeFolder
-    const isPrimaryTarget = !settings.showCategoryTabs || !target || classifyEmailCategory(target) === 'primary'
-    const shouldAdjust = !isInboxFolder(originFolder) || isPrimaryTarget
-    const delta = target && target.read && shouldAdjust ? 1 : 0
-    setMessages((prev) => {
-      const updated = prev.map((m) => (m.id === id ? { ...m, read: false } : m))
-      if (activeAccountId && !viewingFavorites) {
-        emailStorageCache.setFolderEmails(activeAccountId, activeFolder, updated)
-      }
-      return updated
-    })
-    if (delta !== 0 && activeAccountId) {
-      setFolders((prev) => {
-        const updated = adjustFolderUnread(prev, originFolder, delta)
-        emailStorageCache.setFolders(activeAccountId, updated)
-        return updated
-      })
-    }
-    if (selectedEmail?.id === id) {
-      setSelectedEmail({ ...selectedEmail, read: false })
-      setSelectedEmail(null) // Return to list if marked unread from reader
-    }
-    // Update folder cache
-    const cacheKey = `${activeAccountId}:${activeFolder}`
-    const cached = folderCacheRef.current.get(cacheKey)
-    if (cached && !viewingFavorites) {
-      folderCacheRef.current.set(cacheKey, cached.map((m) => (m.id === id ? { ...m, read: false } : m)))
-    }
-    syncOriginCache(originFolder, id, { read: false })
-    emailApi.markAsUnread(id, originFolder, activeAccountId || undefined).catch(() => {})
-  }
-
-  const handleDelete = async (id: string) => {
-    const target = messages.find((m) => m.id === id) || (selectedEmail?.id === id ? selectedEmail : null)
-    const originFolder = target?.folder || activeFolder
-    const delta = target && !target.read ? -1 : 0
-    setMessages((prev) => {
-      const updated = prev.filter((m) => m.id !== id)
-      if (activeAccountId && !viewingFavorites) {
-        emailStorageCache.setFolderEmails(activeAccountId, activeFolder, updated)
-      }
-      return updated
-    })
-    if (delta !== 0 && activeAccountId) {
-      setFolders((prev) => {
-        const updated = adjustFolderUnread(prev, originFolder, delta)
-        emailStorageCache.setFolders(activeAccountId, updated)
-        return updated
-      })
-    }
-    if (selectedEmail?.id === id) {
-      setSelectedEmail(null)
-    }
-    sdk.badge.clear('momai-emails')
-    // Update folder cache
-    const cacheKey = `${activeAccountId}:${activeFolder}`
-    const cached = folderCacheRef.current.get(cacheKey)
-    if (cached && !viewingFavorites) {
-      folderCacheRef.current.set(cacheKey, cached.filter((m) => m.id !== id))
-    }
-    syncOriginCache(originFolder, id, null)
-    if (activeAccountId && target?.messageId) {
-      const originRole = folders.find((f) => f.path.toLowerCase() === originFolder.toLowerCase())?.role
-      if (isDraftsFolder(originFolder, originRole)) {
-        rememberDraftMessage(activeAccountId, target.messageId)
-      } else if (isTrashFolder(originFolder, originRole)) {
-        forgetDraftMessage(activeAccountId, target.messageId)
-      }
-    }
-    emailApi.deleteEmail(id, originFolder, activeAccountId || undefined).catch(() => {})
-  }
-
-  const handleBatchDelete = async (ids: string[]) => {
-    const idSet = new Set(ids)
-    const unreadByFolder = new Map<string, number>()
-    for (const m of messages) {
-      if (idSet.has(m.id) && !m.read) {
-        const origin = m.folder || activeFolder
-        unreadByFolder.set(origin, (unreadByFolder.get(origin) || 0) + 1)
-      }
-    }
-    setMessages((prev) => {
-      const updated = prev.filter((m) => !idSet.has(m.id))
-      if (activeAccountId && !viewingFavorites) {
-        emailStorageCache.setFolderEmails(activeAccountId, activeFolder, updated)
-      }
-      return updated
-    })
-    if (unreadByFolder.size > 0 && activeAccountId) {
-      setFolders((prev) => {
-        let updated = prev
-        for (const [origin, count] of unreadByFolder) {
-          updated = adjustFolderUnread(updated, origin, -count)
-        }
-        emailStorageCache.setFolders(activeAccountId, updated)
-        return updated
-      })
-    }
-    if (selectedEmail && idSet.has(selectedEmail.id)) {
-      setSelectedEmail(null)
-    }
-    for (const id of ids) {
-      const originFolder = sourceFolderOf(id)
-      syncOriginCache(originFolder, id, null)
-      if (activeAccountId) {
-        const originRole = folders.find((f) => f.path.toLowerCase() === originFolder.toLowerCase())?.role
-        const targetMessageId = messages.find((m) => m.id === id)?.messageId
-        if (targetMessageId) {
-          if (isDraftsFolder(originFolder, originRole)) {
-            rememberDraftMessage(activeAccountId, targetMessageId)
-          } else if (isTrashFolder(originFolder, originRole)) {
-            forgetDraftMessage(activeAccountId, targetMessageId)
-          }
-        }
-      }
-      await emailApi.deleteEmail(id, originFolder, activeAccountId || undefined)
-    }
-  }
-
-  const handleBatchMarkRead = async (ids: string[]) => {
-    const idSet = new Set(ids)
-    const unreadByFolder = new Map<string, number>()
-    for (const m of messages) {
-      if (idSet.has(m.id) && !m.read) {
-        const origin = m.folder || activeFolder
-        unreadByFolder.set(origin, (unreadByFolder.get(origin) || 0) + 1)
-      }
-    }
-    setMessages((prev) => {
-      const updated = prev.map((m) => (idSet.has(m.id) ? { ...m, read: true } : m))
-      if (activeAccountId && !viewingFavorites) {
-        emailStorageCache.setFolderEmails(activeAccountId, activeFolder, updated)
-      }
-      return updated
-    })
-    if (unreadByFolder.size > 0 && activeAccountId) {
-      setFolders((prev) => {
-        let updated = prev
-        for (const [origin, count] of unreadByFolder) {
-          updated = adjustFolderUnread(updated, origin, -count)
-        }
-        emailStorageCache.setFolders(activeAccountId, updated)
-        return updated
-      })
-    }
-    for (const id of ids) {
-      const originFolder = sourceFolderOf(id)
-      syncOriginCache(originFolder, id, { read: true })
-      await emailApi.markAsRead(id, originFolder, activeAccountId || undefined)
-    }
-  }
-
-  const handleMoveEmail = async (id: string, toFolder: string) => {
-    const fromFolder = sourceFolderOf(id)
-    if (!toFolder || toFolder.toLowerCase() === fromFolder.toLowerCase()) return
-    const target = messages.find((m) => m.id === id) || (selectedEmail?.id === id ? selectedEmail : null)
-    const movingToArchive = isArchiveFolder(toFolder)
-    const originKey = target ? archiveMessageKey(target.messageId, target.id) : archiveMessageKey(null, id)
-    const delta = target && !target.read ? -1 : 0
-    setMessages((prev) => {
-      const updated = prev.filter((m) => m.id !== id)
-      if (activeAccountId && !viewingFavorites) {
-        emailStorageCache.setFolderEmails(activeAccountId, activeFolder, updated)
-      }
-      return updated
-    })
-    if (delta !== 0 && activeAccountId) {
-      setFolders((prev) => {
-        const updated = adjustFolderUnread(prev, fromFolder, delta)
-        emailStorageCache.setFolders(activeAccountId, updated)
-        return updated
-      })
-    }
-    if (selectedEmail?.id === id) {
-      setSelectedEmail(null)
-    }
-    if (activeAccountId) {
-      emailBodyCacheRef.current.delete(`${activeAccountId}:${id}`)
-      emailStorageCache.removeEmailBody(activeAccountId, id)
-      const cacheKey = `${activeAccountId}:${activeFolder}`
-      const cached = folderCacheRef.current.get(cacheKey)
-      if (cached && !viewingFavorites) {
-        folderCacheRef.current.set(cacheKey, cached.filter((m) => m.id !== id))
-      }
-      syncOriginCache(fromFolder, id, null)
-    }
-    try {
-      const res = await emailApi.moveEmail(id, toFolder, fromFolder, activeAccountId || undefined)
-      if (!res?.ok) {
-        loadEmails(activeFolder, activeAccountId || undefined, true)
-        return
-      }
-      if (activeAccountId) {
-        const accId = activeAccountId
-        if (movingToArchive && originKey) {
-          setArchiveOrigin(accId, originKey, fromFolder)
-        }
-        const destKey = `${accId}:${toFolder}`
-        folderCacheRef.current.delete(destKey)
-        void emailApi
-          .listEmails(toFolder, accId, 50, false, 0)
-          .then((r) => {
-            if (r?.ok && Array.isArray(r.messages)) {
-              const stamped = r.messages.map((m: EmailMessage) => ({
-                ...m,
-                accountId: m.accountId || accId
-              }))
-              folderCacheRef.current.set(destKey, stamped)
-              try {
-                emailStorageCache.setFolderEmails(accId, toFolder, stamped)
-              } catch {}
-              if (!viewingFavorites && activeFolderRef.current?.toLowerCase() === toFolder.toLowerCase()) {
-                setMessages(stamped)
-              }
-            }
-          })
-          .catch(() => {})
-      }
-    } catch {
-      loadEmails(activeFolder, activeAccountId || undefined, true)
-    }
-  }
-
-  const handleNotSpam = async (id: string) => {
-    const inboxPath = resolveInboxPath(folders, 'INBOX')
-    await handleMoveEmail(id, inboxPath)
-  }
-
-  const handleRestore = async (id: string) => {
-    const target = messages.find((m) => m.id === id) || (selectedEmail?.id === id ? selectedEmail : null)
-    const key = target ? archiveMessageKey(target.messageId, target.id) : archiveMessageKey(null, id)
-    const saved = activeAccountId && key ? getArchiveOrigin(activeAccountId, key) : null
-    const destination = saved || resolveInboxPath(folders, 'INBOX')
-    if (activeAccountId && key) clearArchiveOrigin(activeAccountId, key)
-    await handleMoveEmail(id, destination)
-  }
-
-  const handleBatchRestore = async (ids: string[]) => {
-    for (const id of ids) {
-      await handleRestore(id)
     }
   }
 
@@ -1553,27 +1039,6 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     setIsComposeOpen(true)
   }
 
-  const handleArchiveMessage = (email: EmailMessage) => {
-    const archivePath = resolveArchivePath(folders)
-    handleMoveEmail(email.id, archivePath)
-  }
-
-  const handleMoveToCategory = (email: EmailMessage, category: 'primary' | 'promotions' | 'social' | 'updates') => {
-    const updatedEmail = { ...email, category }
-    setMessages((prev) => {
-      const next = prev.map((m) => (m.id === email.id ? updatedEmail : m))
-      if (activeAccountId && !viewingFavorites) {
-        emailStorageCache.setFolderEmails(activeAccountId, activeFolder, next)
-      }
-      return next
-    })
-    const cacheKey = `${activeAccountId}:${activeFolder}`
-    const cached = folderCacheRef.current.get(cacheKey)
-    if (cached) {
-      folderCacheRef.current.set(cacheKey, cached.map((m) => (m.id === email.id ? updatedEmail : m)))
-    }
-  }
-
   // Background draft notice hides itself a few seconds after each update.
   useEffect(() => {
     if (!draftNotice) return
@@ -1587,6 +1052,14 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     const timer = setTimeout(() => setSendNotice(null), 4000)
     return () => clearTimeout(timer)
   }, [sendNotice])
+
+  // Optimistic action failures (including batch partial failures) surface
+  // through the same transient notice treatment.
+  useEffect(() => {
+    if (!actionError) return
+    const timer = setTimeout(() => setActionError(null), 4000)
+    return () => clearTimeout(timer)
+  }, [actionError])
 
   const handleSaveDraft = async (payload: SendEmailPayload & { replaceUid?: number; replaceFolder?: string }) => {
     const viewingDrafts = isDraftsFolderPath(activeFolderRef.current, foldersRef.current)
@@ -1710,6 +1183,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
         } else if (showSettings) {
           setShowSettings(false)
         } else if (selectedEmail) {
+          openSequenceRef.current++
           setSelectedEmail(null)
         }
       }
@@ -1767,6 +1241,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
           folders={folders}
           activeFolder={activeFolder}
           onSelectFolder={(folderPath) => {
+            openSequenceRef.current++
             setActiveFolder(folderPath)
             setSelectedEmail(null)
             setShowSettings(false)
@@ -1825,7 +1300,10 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
             })}
             onSelectThreadEmail={handleSelectEmail}
             loading={loadingEmailContent}
-            onBack={() => setSelectedEmail(null)}
+            onBack={() => {
+              openSequenceRef.current++
+              setSelectedEmail(null)
+            }}
             onReply={handleReply}
             onForward={handleForward}
             onDelete={handleDelete}
@@ -1884,7 +1362,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
             onLoadMore={loadMoreEmails}
             totalCount={
               isInboxFolder(activeFolder) && settings.showCategoryTabs
-                ? (serverRunRef.current?.total ?? messages.length)
+                ? (serverTotal ?? messages.length)
                 : (folders.find((f) => f.path.toLowerCase() === activeFolder.toLowerCase())?.totalCount || messages.length)
             }
             showCategoryTabs={settings.showCategoryTabs}
@@ -1936,6 +1414,16 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
                 ? t('composer.sent')
                 : t('composer.errors.sendFailed')}
           </span>
+        </div>
+      )}
+
+      {/* Optimistic action failure notice (single or partial batch failure) */}
+      {actionError && (
+        <div
+          role="alert"
+          className="fixed bottom-28 left-4 z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-card border border-error/40 shadow-glass-lg text-xs text-error animate-fade-in"
+        >
+          <span>{actionError}</span>
         </div>
       )}
     </div>

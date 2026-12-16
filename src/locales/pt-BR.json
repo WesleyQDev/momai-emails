@@ -296,5 +296,6 @@
   "settings.notificationsAudioEnabledHint": "Ler em voz alta o remetente e o assunto quando chegar novo e-mail",
   "list.emptySubtitleFolder": "As mensagens desta pasta aparecerão aqui.",
   "page.errors.folderMissing": "Esta pasta não existe mais no servidor. Atualize a lista de pastas.",
-  "list.retrying": "Tentando novamente automaticamente…"
+  "list.retrying": "Tentando novamente automaticamente…",
+  "page.errors.actionFailed": "Não foi possível concluir a ação em algumas mensagens."
 }

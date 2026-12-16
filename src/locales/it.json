@@ -296,5 +296,6 @@
   "settings.notificationsAudioEnabledHint": "Leggi ad alta voce mittente e oggetto all'arrivo di una nuova email",
   "list.emptySubtitleFolder": "I messaggi di questa cartella appariranno qui.",
   "page.errors.folderMissing": "Questa cartella non esiste più sul server. Aggiorna l'elenco delle cartelle.",
-  "list.retrying": "Nuovo tentativo automatico…"
+  "list.retrying": "Nuovo tentativo automatico…",
+  "page.errors.actionFailed": "Impossibile completare l'azione su alcuni messaggi."
 }

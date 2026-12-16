@@ -1,7 +1,7 @@
 // src/components/EmailReader.tsx
 // Reading pane with sanitized HTML (DOMPurify), attachments, action toolbar, and quick reply
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import {
   ArrowLeftIcon,
   ArrowUturnLeftIcon,
@@ -23,6 +23,7 @@ import { useExtensionLocale, formatFullDate, formatFolderName, formatListDate } 
 import { hasReadableBody } from '../services/email-content'
 import { isArchiveFolder, isSpamFolder, getMoveTargets } from '../services/folders'
 import { starredToneClass } from '../services/starred-tone'
+import { MAX_READER_LOADED_MESSAGES, upsertCappedRecordEntry } from '../services/lru'
 import type { EmailMessage, EmailAttachment, EmailFolder } from '../services/types'
 
 const URL_REGEX = /(https?:\/\/[^\s<>"{}|\\^`[\]]+)/g
@@ -101,6 +102,8 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
   const [isMoving, setIsMoving] = useState(false)
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set())
   const [loadedById, setLoadedById] = useState<Record<string, EmailMessage>>({})
+  const loadedOrderRef = useRef<string[]>([])
+  const loadedAccountRef = useRef<string | undefined>(undefined)
   const { locale, t } = useExtensionLocale()
 
   const threadKey =
@@ -117,10 +120,32 @@ export const EmailReader: React.FC<EmailReaderProps> = ({
     }
   }, [threadKey])
 
+  // Message bodies cached for expanded thread items are bounded and cleared
+  // when the reader switches to another account (ids are per-folder UIDs).
   useEffect(() => {
-    if (email && hasReadableBody(email)) {
-      setLoadedById((prev) => ({ ...prev, [email.id]: email }))
+    const accountId = email?.accountId
+    if (!accountId) return
+    if (loadedAccountRef.current && loadedAccountRef.current !== accountId) {
+      loadedOrderRef.current = []
+      setLoadedById({})
     }
+    loadedAccountRef.current = accountId
+  }, [email?.accountId])
+
+  useEffect(() => {
+    if (!email || !hasReadableBody(email)) return
+    setLoadedById((prev) => {
+      if (prev[email.id] === email) return prev
+      const next = upsertCappedRecordEntry(
+        prev,
+        loadedOrderRef.current,
+        email.id,
+        email,
+        MAX_READER_LOADED_MESSAGES
+      )
+      loadedOrderRef.current = next.order
+      return next.record
+    })
   }, [email])
 
   // Instant open: with a message in hand (even header-only) the pane renders
