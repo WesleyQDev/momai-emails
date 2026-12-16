@@ -1,12 +1,14 @@
 # MomAI E-mails
 
+[English](README.md) · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md) · [Français](README.fr.md) · [Italiano](README.it.md) · [Deutsch](README.de.md)
+
 Leia, envie e organize seus e-mails pelo MomAI, por voz ou texto. A extensão funciona com Gmail, Outlook, Yahoo, iCloud e servidores IMAP personalizados.
 
 ## O que você pode fazer
 
 - Conectar várias contas e alternar entre elas.
 - Receber avisos de mensagens novas na área de trabalho e no menu lateral.
-- Ver os e-mails separados em Principal, Promoções, Atualizações e Social quando o provedor oferecer.
+- Ver os e-mails separados em Principal, Promoções, Atualizações e Social quando o provedor oferecer (as mensagens de Fóruns aparecem agrupadas em Atualizações).
 - Ouvir a MomAI ler uma mensagem ou resumir uma conversa longa.
 - Responder sem abrir o navegador.
 - Guardar as credenciais no seu computador, protegidas pelo cofre do sistema.
@@ -28,6 +30,7 @@ Leia, envie e organize seus e-mails pelo MomAI, por voz ou texto. A extensão fu
 
 ## Permissões
 
-- **Rede:** para buscar e enviar mensagens.
+- **Rede:** para buscar e enviar mensagens, incluindo consultar serviços de avatar pelo endereço de e-mail.
 - **Arquivos (leitura e escrita):** para abrir e salvar anexos.
-- **Sistema:** para abrir anexos no aplicativo padrão do computador.
+- **Shell:** para executar comandos do sistema e abrir anexos no aplicativo padrão do computador.
+- **Busca de avatar:** para encontrar a foto de uma conta ou contato pelo endereço de e-mail, a extensão pode consultar Gravatar, Libravatar e GitHub com esse endereço.

@@ -9,6 +9,10 @@ const fs = require('node:fs')
 const _WORKER_LOCALE = (() => {
   const raw = (process.env.MOMAI_LOCALE || '').trim().toLowerCase()
   if (raw.startsWith('en')) return 'en-US'
+  if (raw.startsWith('es')) return 'es'
+  if (raw.startsWith('de')) return 'de'
+  if (raw.startsWith('fr')) return 'fr'
+  if (raw.startsWith('it')) return 'it'
   return 'pt-BR'
 })()
 
@@ -40,6 +44,62 @@ const _WORKER_STRINGS = {
     forward_date: 'Date',
     forward_subject: 'Subject',
     forward_to: 'To'
+  },
+  es: {
+    notifications_newEmail: 'Correo nuevo',
+    notifications_ttsPrefix: 'Correo nuevo de',
+    notifications_unknownSender: 'Desconocido',
+    notifications_noSubject: '(Sin asunto)',
+    reply_originalHeader: '--- Mensaje original ---',
+    reply_from: 'De',
+    reply_date: 'Fecha',
+    forward_header: '---------- Mensaje reenviado ----------',
+    forward_from: 'De',
+    forward_date: 'Fecha',
+    forward_subject: 'Asunto',
+    forward_to: 'Para'
+  },
+  de: {
+    notifications_newEmail: 'Neue E-Mail',
+    notifications_ttsPrefix: 'Neue E-Mail von',
+    notifications_unknownSender: 'Unbekannt',
+    notifications_noSubject: '(Kein Betreff)',
+    reply_originalHeader: '--- Originalnachricht ---',
+    reply_from: 'Von',
+    reply_date: 'Datum',
+    forward_header: '---------- Weitergeleitete Nachricht ----------',
+    forward_from: 'Von',
+    forward_date: 'Datum',
+    forward_subject: 'Betreff',
+    forward_to: 'An'
+  },
+  fr: {
+    notifications_newEmail: 'Nouvel e-mail',
+    notifications_ttsPrefix: 'Nouvel e-mail de',
+    notifications_unknownSender: 'Inconnu',
+    notifications_noSubject: '(Sans objet)',
+    reply_originalHeader: '--- Message d\'origine ---',
+    reply_from: 'De',
+    reply_date: 'Date',
+    forward_header: '---------- Message transféré ----------',
+    forward_from: 'De',
+    forward_date: 'Date',
+    forward_subject: 'Objet',
+    forward_to: 'À'
+  },
+  it: {
+    notifications_newEmail: 'Nuova e-mail',
+    notifications_ttsPrefix: 'Nuova e-mail da',
+    notifications_unknownSender: 'Sconosciuto',
+    notifications_noSubject: '(Nessun oggetto)',
+    reply_originalHeader: '--- Messaggio originale ---',
+    reply_from: 'Da',
+    reply_date: 'Data',
+    forward_header: '---------- Messaggio inoltrato ----------',
+    forward_from: 'Da',
+    forward_date: 'Data',
+    forward_subject: 'Oggetto',
+    forward_to: 'A'
   }
 }
 
