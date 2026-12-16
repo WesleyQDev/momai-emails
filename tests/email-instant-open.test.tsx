@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('momai:sdk', () => ({ default: {} }))
 
 import { hasReadableBody } from '../src/services/email-content'
+import { EmailReader } from '../src/components/EmailReader'
 
 const listItem = {
   id: '9',
@@ -38,8 +39,7 @@ describe('instant open (Gmail: click shows the message immediately)', () => {
     expect(hasReadableBody(null as any)).toBe(false)
   })
 
-  it('renders the message header immediately while the body loads', async () => {
-    const { EmailReader } = await import('../src/components/EmailReader')
+  it('renders the message header immediately while the body loads', () => {
     const markup = renderToStaticMarkup(
       createElement(EmailReader, { email: listItem, loading: true, ...readerHandlers })
     )
@@ -47,8 +47,7 @@ describe('instant open (Gmail: click shows the message immediately)', () => {
     expect(markup).toContain('Ada')
   })
 
-  it('keeps a loading indicator when there is nothing to show yet', async () => {
-    const { EmailReader } = await import('../src/components/EmailReader')
+  it('keeps a loading indicator when there is nothing to show yet', () => {
     const markup = renderToStaticMarkup(
       createElement(EmailReader, { email: null, loading: true, ...readerHandlers })
     )

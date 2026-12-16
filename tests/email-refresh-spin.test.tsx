@@ -3,6 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('momai:sdk', () => ({ default: {} }))
+// Real ContextMenu imports the host SDK source via a sibling-checkout path
+// that does not exist in an isolated worktree; menus are closed during SSR.
+vi.mock('../src/components/ContextMenu', () => ({ default: () => null }))
+
+import { EmailList } from '../src/components/EmailList'
 
 const message = {
   id: '1',
@@ -37,20 +42,17 @@ const baseProps = {
 } as any
 
 describe('refresh button spin (manual clicks only)', () => {
-  it('does not animate during automatic background loads', async () => {
-    const { EmailList } = await import('../src/components/EmailList')
+  it('does not animate during automatic background loads', () => {
     const markup = renderToStaticMarkup(createElement(EmailList, { ...baseProps, loading: true }))
     expect(markup).not.toContain('animate-spin')
   })
 
-  it('stays static when idle', async () => {
-    const { EmailList } = await import('../src/components/EmailList')
+  it('stays static when idle', () => {
     const markup = renderToStaticMarkup(createElement(EmailList, { ...baseProps, loading: false }))
     expect(markup).not.toContain('animate-spin')
   })
 
-  it('stays clickable while background fills the list', async () => {
-    const { EmailList } = await import('../src/components/EmailList')
+  it('stays clickable while background fills the list', () => {
     // Manual refresh cancels background fills (new request generation
     // discards stale results), so it must never lock while loading.
     // The refresh button is identified by its localized title (pt-BR default

@@ -1,0 +1,42 @@
+import { describe, expect, it } from 'vitest'
+import { PROVIDERS, detectProviderFromEmail, type ProviderId } from '../src/services/providers'
+import workerModule from '../providers-data'
+
+// providers-data.ts is the CommonJS worker copy of the UI presets; depending
+// on interop it arrives as the module itself or under `default`.
+const worker: any = (workerModule as any)?.PROVIDERS ? workerModule : (workerModule as any).default
+
+const PROVIDER_IDS: ProviderId[] = ['gmail', 'outlook', 'hotmail', 'yahoo', 'custom']
+
+describe('provider presets parity (UI vs worker)', () => {
+  it('declares the same provider ids on both sides', () => {
+    expect(Object.keys(worker.PROVIDERS).sort()).toEqual([...PROVIDER_IDS].sort())
+    expect(Object.keys(PROVIDERS).sort()).toEqual([...PROVIDER_IDS].sort())
+  })
+
+  it.each(PROVIDER_IDS)('keeps the %s preset identical to the worker copy', (id) => {
+    expect(PROVIDERS[id]).toEqual(worker.PROVIDERS[id])
+  })
+
+  it('detects the same provider from an email domain on both sides', () => {
+    const cases: Array<[string, ProviderId]> = [
+      ['user@gmail.com', 'gmail'],
+      ['user@googlemail.com', 'gmail'],
+      ['user@outlook.com', 'outlook'],
+      ['user@live.com', 'outlook'],
+      ['user@msn.com', 'outlook'],
+      ['user@hotmail.com', 'hotmail'],
+      ['user@yahoo.com', 'yahoo'],
+      ['user@yahoo.com.br', 'yahoo'],
+      ['user@ymail.com', 'yahoo'],
+      ['user@EXAMPLE.org', 'custom'],
+      ['USER@GMAIL.COM', 'gmail'],
+      ['not-an-email', 'custom'],
+      ['', 'custom']
+    ]
+    for (const [email, expected] of cases) {
+      expect(detectProviderFromEmail(email), email).toBe(expected)
+      expect(worker.detectProviderFromEmail(email), email).toBe(expected)
+    }
+  })
+})

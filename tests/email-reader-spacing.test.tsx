@@ -4,9 +4,10 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('momai:sdk', () => ({ default: {} }))
 
+import { EmailReader } from '../src/components/EmailReader'
+
 describe('EmailReader spacing', () => {
-  it('keeps the message card borders away from the panel side edges', async () => {
-    const { EmailReader } = await import('../src/components/EmailReader')
+  it('keeps the message card borders away from the panel side edges', () => {
     const email = {
       id: '1',
       uid: 1,
@@ -43,8 +44,7 @@ describe('EmailReader spacing', () => {
     expect(markup).toContain('max-w-[720px]')
   })
 
-  it('narrows and centers the formatted message card instead of full width', async () => {
-    const { EmailReader } = await import('../src/components/EmailReader')
+  it('narrows and centers the formatted message card instead of full width', () => {
     const email = {
       id: '2',
       uid: 2,
