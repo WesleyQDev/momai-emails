@@ -75,7 +75,7 @@ describe('AccountManager quota backoff and log throttle', () => {
     }
   })
 
-  it('does not apply quota cooldown to offline network failures', async () => {
+  it('backs off network failures with its own cooldown (not the quota cooldown)', async () => {
     const manager = new AccountManager(tmpDir)
     const account = { id: 'acc_offline', email: 'offline@gmail.com' }
     ;(manager as any).accounts.set(account.id, account)
@@ -92,8 +92,10 @@ describe('AccountManager quota backoff and log throttle', () => {
 
     try {
       await manager.checkAllAccountsForNewEmails()
+      expect((manager as any).quotaCooldownUntil.has(account.id)).toBe(false)
+      expect((manager as any).networkCooldownUntil.has(account.id)).toBe(true)
       await manager.checkAllAccountsForNewEmails()
-      expect(emailClient.fetchMessages).toHaveBeenCalledTimes(2)
+      expect(emailClient.fetchMessages).toHaveBeenCalledTimes(1)
     } finally {
       emailClient.getMailboxStatus = origStatus
       emailClient.fetchMessages = origFetch

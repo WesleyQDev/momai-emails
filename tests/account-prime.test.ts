@@ -50,7 +50,7 @@ describe('AccountManager primeAccount resilience', () => {
     }
   })
 
-  it('sets fallback baseline 0 on catastrophic connection failure without throwing', async () => {
+  it('leaves baseline unset on catastrophic connection failure so the next poll retries', async () => {
     const manager = new AccountManager(tmpDir)
     const fakeAccount = { id: 'acc_test_2', email: 'broken@example.com' }
 
@@ -66,11 +66,55 @@ describe('AccountManager primeAccount resilience', () => {
 
     try {
       await manager.primeAccount(fakeAccount.id, fakeAccount)
-      expect(manager.lastSeenUids.get(fakeAccount.id)).toBe(0)
+      expect(manager.lastSeenUids.has(fakeAccount.id)).toBe(false)
     } finally {
       emailClient.getMailboxStatus = origGetMailboxStatus
       emailClient.fetchMessages = origFetchMessages
     }
+  })
+
+  it('coalesces concurrent primeAccount calls per account (single-flight)', async () => {
+    const manager = new AccountManager(tmpDir)
+    const fakeAccount = { id: 'acc_single', email: 'single@example.com' }
+
+    const origGetMailboxStatus = emailClient.getMailboxStatus
+    const origFetchMessages = emailClient.fetchMessages
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const statusSpy = vi.fn(async () => {
+      await gate
+      return { ok: true, messages: 1, unseen: 1, uidNext: 10 }
+    })
+    emailClient.getMailboxStatus = statusSpy
+    emailClient.fetchMessages = vi.fn(async () => ({ messages: [], total: 0, hasMore: false }))
+
+    try {
+      const first = manager.primeAccount(fakeAccount.id, fakeAccount)
+      const second = manager.primeAccount(fakeAccount.id, fakeAccount)
+      release()
+      await Promise.all([first, second])
+      expect(statusSpy).toHaveBeenCalledTimes(1)
+      expect(manager.lastSeenUids.get(fakeAccount.id)).toBe(9)
+    } finally {
+      emailClient.getMailboxStatus = origGetMailboxStatus
+      emailClient.fetchMessages = origFetchMessages
+    }
+  })
+
+  it('dispose clears background timers', () => {
+    const manager = new AccountManager(tmpDir)
+    ;(manager as any).startBackgroundPoller()
+    ;(manager as any).scheduleImmediateCheck(50)
+    const poll = (manager as any).pollInterval
+    const immediate = (manager as any).immediateCheckTimer
+    expect(poll).toBeTruthy()
+    expect(immediate).toBeTruthy()
+    manager.dispose()
+    expect((manager as any).pollInterval).toBeNull()
+    expect((manager as any).immediateCheckTimer).toBeNull()
   })
 
   it('skips redundant 50-message fetch during primeAccount when STATUS already provides uidNext', async () => {

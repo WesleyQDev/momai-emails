@@ -150,7 +150,7 @@ function clampToolOffset(value: any): number {
 
 const { AccountManager } = require('./account-manager.ts')
 const { classifyEmailCategory, shouldNotifyForCategory } = require('./email-categories.ts')
-const { PROVIDERS, detectProviderFromEmail } = require('./providers-data.ts')
+const { PROVIDERS, detectProviderFromEmail, normalizeProviderPassword } = require('./providers-data.ts')
 const {
   testAccountConnection,
   listMailboxes,
@@ -166,7 +166,6 @@ const {
   downloadAttachmentToFile,
   openFileWithDefaultApp,
   saveAttachmentWithDialog,
-  generatePdfThumbnail,
   generateDocumentThumbnail,
   isRetryableFolderReadError,
   validateMailServerConfig,
@@ -289,11 +288,26 @@ accountManager.setOnNewEmail(async ({ accountId, email, totalUnread }: any) => {
   }
 })
 
+let heartbeatTimer: any = null
+
+function shutdownWorker(): void {
+  try {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer)
+      heartbeatTimer = null
+    }
+  } catch {}
+  try {
+    if (typeof accountManager.dispose === 'function') accountManager.dispose()
+  } catch {}
+}
+
 if (!IS_TEST_ENV) {
   // Periodic heartbeat to NodeCore health monitor (every 30s) to prevent worker timeout/SIGTERM
-  setInterval(() => {
+  heartbeatTimer = setInterval(() => {
     safeSend({ type: 'heartbeat', timestamp: Date.now() })
   }, 30000)
+  if (typeof heartbeatTimer?.unref === 'function') heartbeatTimer.unref()
 
   // Immediately emit ready to host-manager so the persistent worker is marked active without delay
   safeSend({ type: 'ready' })
@@ -694,11 +708,13 @@ function validateToolArguments(toolName: string, args: any): string | null {
 
 function buildTestAccountConfig(args: any): { ok: boolean; account?: any; error?: string } {
   const email = String(args.email || '').trim()
-  const password = String(args.password || '').replace(/\s+/g, '')
   const providerId =
     typeof args.provider === 'string' && args.provider.trim()
       ? args.provider.trim()
       : detectProviderFromEmail(email)
+  // Only app-password providers normalize away spaces; custom servers preserve
+  // the password verbatim.
+  const password = normalizeProviderPassword(providerId, args.password)
   const preset = (PROVIDERS as any)[providerId] || PROVIDERS.custom
   const allowPrivateHost = args.allowPrivateHost === true
   const imap = {
@@ -740,10 +756,32 @@ function emitEmailSent(account: any, data: { to: any; subject: any; messageId: a
 /**
  * Tool & Command Dispatcher
  */
+// Tools whose timeout may have already caused an external side effect (send,
+// delete, move, save). Their timeout response is reported as outcome:unknown.
+const SIDE_EFFECTING_TOOLS = new Set([
+  'send_email',
+  'reply_email',
+  'forward_email',
+  'save_draft',
+  'delete_email',
+  'move_email',
+  'mark_as_read',
+  'mark_as_unread',
+  'toggle_starred',
+  'save_attachment',
+  'add_account',
+  'remove_account',
+  'set_active_account',
+  'set_notification_prefs',
+  'forget_remembered_password',
+  'set_avatar',
+  'remove_avatar'
+])
+
 async function executeTool(
   toolName: string,
   args: any = {},
-  context: { viaCommand?: boolean; fromAssistant?: boolean } = {}
+  context: { viaCommand?: boolean; fromAssistant?: boolean; signal?: AbortSignal } = {}
 ): Promise<any> {
   if (typeof toolName !== 'string' || !toolName.trim()) {
     return { ok: false, error: 'Ferramenta inválida.', errorCode: 'invalid_tool_name' }
@@ -972,7 +1010,8 @@ async function executeTool(
         const result = await listEmailsSingleFlight(listingKey, () =>
           fetchMessages(account, folder, limit, unreadOnly, offset, {
             categorize,
-            gmailCategory: category
+            gmailCategory: category,
+            signal: context.signal
           })
         )
         if (
@@ -1017,7 +1056,9 @@ async function executeTool(
       try {
         const messageId = resolveMessageIdentifier(args)
         const folder = args.folder || 'INBOX'
-        const email = await fetchFullMessage(account, messageId, folder)
+        const email = context.signal
+          ? await fetchFullMessage(account, messageId, folder, { signal: context.signal })
+          : await fetchFullMessage(account, messageId, folder)
         if (!email) return { ok: false, error: 'E-mail não encontrado.' }
 
         // Mark as read automatically when opened, unless the reader opted out
@@ -1136,7 +1177,10 @@ async function executeTool(
         const query = args.query || ''
         const folder = args.folder || 'INBOX'
         const limit = clampToolLimit(args.limit, 200)
-        const result = await searchMessages(account, query, folder, limit, { categorize: true })
+        const result = await searchMessages(account, query, folder, limit, {
+          categorize: true,
+          signal: context.signal
+        })
         return {
           ok: true,
           query,
@@ -1157,7 +1201,7 @@ async function executeTool(
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Nenhuma conta de e-mail configurada para envio.' }
       try {
-        const result = await sendEmail(account, {
+        const sendPayload = {
           to: args.to,
           subject: args.subject,
           body: args.body,
@@ -1167,7 +1211,10 @@ async function executeTool(
           inReplyTo: args.inReplyTo,
           references: args.references,
           attachments: args.attachments
-        })
+        }
+        const result = context.signal
+          ? await sendEmail(account, sendPayload, { signal: context.signal })
+          : await sendEmail(account, sendPayload)
         if (result.ok) {
           emitEmailSent(account, {
             to: args.to,
@@ -1181,7 +1228,12 @@ async function executeTool(
             directResponse: `E-mail enviado com sucesso para ${args.to} com o assunto "${args.subject}".`
           }
         }
-        return { ok: false, error: result.error }
+        return {
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+          ...(result.outcome ? { outcome: result.outcome } : {})
+        }
       } catch (err: any) {
         return { ok: false, error: err?.message || String(err) }
       }
@@ -1191,7 +1243,7 @@ async function executeTool(
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Nenhuma conta de e-mail configurada para rascunho.' }
       try {
-        const result = await saveDraft(account, {
+        const draftPayload = {
           to: args.to,
           subject: args.subject,
           body: args.body,
@@ -1204,7 +1256,10 @@ async function executeTool(
           draftFolder: args.draftFolder,
           replaceUid: args.replaceUid,
           replaceFolder: args.replaceFolder
-        })
+        }
+        const result = context.signal
+          ? await saveDraft(account, draftPayload, { signal: context.signal })
+          : await saveDraft(account, draftPayload)
         if (result.ok) {
           return {
             ok: true,
@@ -1213,7 +1268,12 @@ async function executeTool(
             directResponse: `Rascunho salvo em ${result.draftsFolder}.`
           }
         }
-        return { ok: false, error: result.error }
+        return {
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+          ...(result.outcome ? { outcome: result.outcome } : {})
+        }
       } catch (err: any) {
         return { ok: false, error: err?.message || String(err) }
       }
@@ -1223,7 +1283,11 @@ async function executeTool(
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Nenhuma conta de e-mail configurada.' }
       try {
-        const origEmail = await fetchFullMessage(account, resolveMessageIdentifier(args), args.folder || 'INBOX')
+        const origIdentifier = resolveMessageIdentifier(args)
+        const origFolder = args.folder || 'INBOX'
+        const origEmail = context.signal
+          ? await fetchFullMessage(account, origIdentifier, origFolder, { signal: context.signal })
+          : await fetchFullMessage(account, origIdentifier, origFolder)
         if (!origEmail) return { ok: false, error: 'E-mail original não encontrado para resposta.' }
 
         const replyToAddress = origEmail.replyTo?.[0]?.address || origEmail.from.address
@@ -1236,7 +1300,7 @@ async function executeTool(
 
         const formattedBody = args.body + `\n\n${_wtr('reply_originalHeader')}\n${_wtr('reply_from')}: ${origEmail.from.name || origEmail.from.address}\n${_wtr('reply_date')}: ${origEmail.date}\n\n${origEmail.text || origEmail.snippet}`
 
-        const result = await sendEmail(account, {
+        const replyPayload = {
           to: replyToAddress,
           subject,
           body: formattedBody,
@@ -1244,7 +1308,10 @@ async function executeTool(
           cc: replyCc,
           inReplyTo: origEmail.messageId,
           references: origEmail.messageId
-        })
+        }
+        const result = context.signal
+          ? await sendEmail(account, replyPayload, { signal: context.signal })
+          : await sendEmail(account, replyPayload)
 
         if (result.ok) {
           emitEmailSent(account, { to: replyToAddress, subject, messageId: result.messageId })
@@ -1255,7 +1322,12 @@ async function executeTool(
             directResponse: `Resposta enviada com sucesso para ${replyToAddress}.`
           }
         }
-        return { ok: false, error: result.error }
+        return {
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+          ...(result.outcome ? { outcome: result.outcome } : {})
+        }
       } catch (err: any) {
         return { ok: false, error: err?.message || String(err) }
       }
@@ -1265,7 +1337,11 @@ async function executeTool(
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Nenhuma conta de e-mail configurada.' }
       try {
-        const origEmail = await fetchFullMessage(account, resolveMessageIdentifier(args), args.folder || 'INBOX')
+        const origIdentifier = resolveMessageIdentifier(args)
+        const origFolder = args.folder || 'INBOX'
+        const origEmail = context.signal
+          ? await fetchFullMessage(account, origIdentifier, origFolder, { signal: context.signal })
+          : await fetchFullMessage(account, origIdentifier, origFolder)
         if (!origEmail) return { ok: false, error: 'E-mail original não encontrado para encaminhamento.' }
 
         const subject = origEmail.subject.startsWith('Fwd:') || origEmail.subject.startsWith('Enc:')
@@ -1275,12 +1351,15 @@ async function executeTool(
         const comment = args.comment ? `${args.comment}\n\n` : ''
         const formattedBody = `${comment}${_wtr('forward_header')}\n${_wtr('forward_from')}: ${origEmail.from.name || origEmail.from.address}\n${_wtr('forward_date')}: ${origEmail.date}\n${_wtr('forward_subject')}: ${origEmail.subject}\n${_wtr('forward_to')}: ${origEmail.to.map((t: any) => t.address).join(', ')}\n\n${origEmail.text || origEmail.snippet}`
 
-        const result = await sendEmail(account, {
+        const forwardPayload = {
           to: args.to,
           subject,
           body: formattedBody,
           isHtml: false
-        })
+        }
+        const result = context.signal
+          ? await sendEmail(account, forwardPayload, { signal: context.signal })
+          : await sendEmail(account, forwardPayload)
 
         if (result.ok) {
           emitEmailSent(account, { to: args.to, subject, messageId: result.messageId })
@@ -1291,7 +1370,12 @@ async function executeTool(
             directResponse: `E-mail "${origEmail.subject}" encaminhado para ${args.to}.`
           }
         }
-        return { ok: false, error: result.error }
+        return {
+          ok: false,
+          error: result.error,
+          ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+          ...(result.outcome ? { outcome: result.outcome } : {})
+        }
       } catch (err: any) {
         return { ok: false, error: err?.message || String(err) }
       }
@@ -1300,7 +1384,11 @@ async function executeTool(
     case 'mark_as_read': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const ok = await setMessageReadStatus(account, resolveMessageIdentifier(args), true, args.folder || 'INBOX')
+      const readUid = resolveMessageIdentifier(args)
+      const readFolder = args.folder || 'INBOX'
+      const ok = context.signal
+        ? await setMessageReadStatus(account, readUid, true, readFolder, { signal: context.signal })
+        : await setMessageReadStatus(account, readUid, true, readFolder)
       if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta informada.' }
       if (ok) {
         accountManager.checkAllAccountsForNewEmails().catch((err: any) =>
@@ -1320,7 +1408,11 @@ async function executeTool(
     case 'mark_as_unread': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const ok = await setMessageReadStatus(account, resolveMessageIdentifier(args), false, args.folder || 'INBOX')
+      const unreadUid = resolveMessageIdentifier(args)
+      const unreadFolder = args.folder || 'INBOX'
+      const ok = context.signal
+        ? await setMessageReadStatus(account, unreadUid, false, unreadFolder, { signal: context.signal })
+        : await setMessageReadStatus(account, unreadUid, false, unreadFolder)
       if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta informada.' }
       if (ok) {
         accountManager.checkAllAccountsForNewEmails().catch((err: any) =>
@@ -1338,7 +1430,11 @@ async function executeTool(
     case 'toggle_starred': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const ok = await setMessageStarredStatus(account, resolveMessageIdentifier(args), args.starred, args.folder || 'INBOX')
+      const starUid = resolveMessageIdentifier(args)
+      const starFolder = args.folder || 'INBOX'
+      const ok = context.signal
+        ? await setMessageStarredStatus(account, starUid, args.starred, starFolder, { signal: context.signal })
+        : await setMessageStarredStatus(account, starUid, args.starred, starFolder)
       if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta informada.' }
       return { ok }
     }
@@ -1346,7 +1442,11 @@ async function executeTool(
     case 'delete_email': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const ok = await deleteMessage(account, resolveMessageIdentifier(args), args.folder || 'INBOX')
+      const deleteUid = resolveMessageIdentifier(args)
+      const deleteFolder = args.folder || 'INBOX'
+      const ok = context.signal
+        ? await deleteMessage(account, deleteUid, deleteFolder, { signal: context.signal })
+        : await deleteMessage(account, deleteUid, deleteFolder)
       if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta informada.' }
       return { ok, instruction: 'E-mail excluído com sucesso.' }
     }
@@ -1354,12 +1454,11 @@ async function executeTool(
     case 'move_email': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const ok = await moveMessage(
-        account,
-        resolveMessageIdentifier(args),
-        args.fromFolder || 'INBOX',
-        args.toFolder
-      )
+      const moveUid = resolveMessageIdentifier(args)
+      const moveFrom = args.fromFolder || 'INBOX'
+      const ok = context.signal
+        ? await moveMessage(account, moveUid, moveFrom, args.toFolder, { signal: context.signal })
+        : await moveMessage(account, moveUid, moveFrom, args.toFolder)
       if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta de origem.' }
       return { ok, instruction: `E-mail movido para ${args.toFolder}.` }
     }
@@ -1438,24 +1537,38 @@ async function handleHostMessage(msg: any): Promise<void> {
     )
     const TOOL_TIMEOUT_MS = 60_000 // 60s safeguard to respond before server 120s timeout
     let timer: NodeJS.Timeout | null = null
+    let timedOut = false
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
     try {
       const timeoutPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
+          timedOut = true
+          try { controller?.abort() } catch {}
           reject(new Error(`A execução da ferramenta '${toolName}' excedeu o tempo limite de ${TOOL_TIMEOUT_MS / 1000}s.`))
         }, TOOL_TIMEOUT_MS)
       })
-      const result = await Promise.race([executeTool(toolName, args, { fromAssistant }), timeoutPromise])
+      const result = await Promise.race([
+        executeTool(toolName, args, { fromAssistant, signal: controller?.signal as any }),
+        timeoutPromise
+      ])
       if (timer) clearTimeout(timer)
       safeSend({ type: 'response', requestId, result })
     } catch (err: any) {
       if (timer) clearTimeout(timer)
+      const sideEffecting = SIDE_EFFECTING_TOOLS.has(toolName)
       safeSend({
         type: 'response',
         requestId,
-        result: { ok: false, error: err?.message || String(err) }
+        result: {
+          ok: false,
+          error: err?.message || String(err),
+          errorCode: timedOut ? 'timeout' : err?.code || 'tool_error',
+          ...(timedOut && sideEffecting ? { outcome: 'unknown' } : {})
+        }
       })
     }
   } else if (msg.type === 'shutdown') {
+    shutdownWorker()
     process.exit(0)
   }
 }
@@ -1464,6 +1577,7 @@ if (!IS_TEST_ENV) {
   // Listen to messages from MomAI extension host
   process.on('message', handleHostMessage)
   process.on('disconnect', () => {
+    shutdownWorker()
     process.exit(0)
   })
 }
@@ -1476,5 +1590,6 @@ module.exports = {
   resolveMessageIdentifier,
   buildTestAccountConfig,
   RUNTIME_SENSITIVE_TOOLS,
-  COMMAND_ALLOWED_TOOLS
+  COMMAND_ALLOWED_TOOLS,
+  SIDE_EFFECTING_TOOLS
 }

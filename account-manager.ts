@@ -8,15 +8,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { encryptForStorage, decryptFromStorageDetailed } = require('./secure-storage-bridge.ts')
-const { PROVIDERS, detectProviderFromEmail } = require('./providers-data.ts')
+const { PROVIDERS, detectProviderFromEmail, normalizeProviderPassword } = require('./providers-data.ts')
 const emailClient = require('./email-client.ts')
 const connectionPolicy = require('./imap-connection-policy.ts')
-
-const MAX_REMOTE_AVATAR_BYTES = 75_000
-const AVATAR_FETCH_TIMEOUT_MS = 6_000
-// Explicit empty value written to host storage when an avatar is removed so
-// the legacy `avatar_<id>.txt` file can never be read back by mistake.
-const AVATAR_TOMBSTONE = ''
 
 let legacyMigrationLogged = false
 let legacyFallbackLogged = false
@@ -37,28 +31,139 @@ function logDiag(message: string): void {
   console.log(`[momai-emails] ${message}`)
 }
 
+const MAX_REMOTE_AVATAR_BYTES = 75_000
+const AVATAR_FETCH_TIMEOUT_MS = 6_000
+const AVATAR_OVERALL_TIMEOUT_MS = 12_000
+const MAX_AVATAR_REDIRECTS = 3
+// Explicit empty value written to host storage when an avatar is removed so
+// the legacy `avatar_<id>.txt` file can never be read back by mistake.
+const AVATAR_TOMBSTONE = ''
+
+const AVATAR_ALLOWED_HOSTS = new Set([
+  'www.gravatar.com',
+  'gravatar.com',
+  'secure.gravatar.com',
+  'seccdn.libravatar.org',
+  'cdn.libravatar.org',
+  'api.github.com',
+  'avatars.githubusercontent.com',
+  'github.com'
+])
+const AVATAR_ALLOWED_SUFFIXES = ['.gravatar.com', '.libravatar.org', '.githubusercontent.com']
+
+function isAllowedAvatarHost(hostname: string): boolean {
+  const host = String(hostname || '').toLowerCase()
+  if (!host) return false
+  if (AVATAR_ALLOWED_HOSTS.has(host)) return true
+  return AVATAR_ALLOWED_SUFFIXES.some((suffix) => host.endsWith(suffix) && host.length > suffix.length)
+}
+
+function parseSafeAvatarUrl(raw: string): URL | null {
+  try {
+    const url = new URL(String(raw))
+    if (url.protocol !== 'https:') return null
+    if (url.username || url.password) return null
+    const host = url.hostname.toLowerCase()
+    if (!isAllowedAvatarHost(host)) return null
+    // Block literal private/loopback/link-local hosts as defence in depth;
+    // combined with the host allowlist redirects can never reach internal IPs.
+    if (typeof emailClient.isPrivateOrLocalHost === 'function' && emailClient.isPrivateOrLocalHost(host)) {
+      return null
+    }
+    if (host.startsWith('[') || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return null
+    return url
+  } catch {
+    return null
+  }
+}
+
+async function readResponseWithCap(
+  res: any,
+  maxBytes: number,
+  controller: any
+): Promise<Buffer | null> {
+  const contentLength = Number(res?.headers?.get?.('content-length') || 0)
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    try { controller?.abort?.() } catch {}
+    return null
+  }
+  if (res?.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader()
+    const chunks: Buffer[] = []
+    let total = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const chunk = Buffer.from(value)
+        total += chunk.length
+        if (total > maxBytes) {
+          try { await reader.cancel() } catch {}
+          try { controller?.abort?.() } catch {}
+          return null
+        }
+        chunks.push(chunk)
+      }
+    } finally {
+      try { reader.releaseLock?.() } catch {}
+    }
+    return Buffer.concat(chunks, total)
+  }
+  if (typeof res?.arrayBuffer === 'function') {
+    const buf = Buffer.from(await res.arrayBuffer())
+    if (buf.length > maxBytes) {
+      try { controller?.abort?.() } catch {}
+      return null
+    }
+    return buf
+  }
+  return null
+}
+
 async function downloadAvatarDataUrl(
   url: string,
-  fetchFn: typeof fetch
+  fetchFn: typeof fetch,
+  timeoutMs: number = AVATAR_FETCH_TIMEOUT_MS
 ): Promise<string | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  const timer = setTimeout(() => {
+    try { controller?.abort() } catch {}
+  }, Math.max(100, timeoutMs))
   try {
-    const res = await fetchFn(url, {
-      headers: { 'User-Agent': 'MomAI-Emails/1.0' },
-      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(AVATAR_FETCH_TIMEOUT_MS)
-        : undefined
-    } as any)
-    if (!res || !res.ok) return null
-    const rawType = String(res.headers?.get?.('content-type') || '').toLowerCase()
-    const match = rawType.match(/^image\/(png|jpeg|jpg|webp|gif)/)
-    if (!match) return null
-    const subtype = match[1] === 'jpg' ? 'jpeg' : match[1]
-    const buf = Buffer.from(await res.arrayBuffer())
-    if (buf.length === 0 || buf.length > MAX_REMOTE_AVATAR_BYTES) return null
-    return `data:image/${subtype};base64,${buf.toString('base64')}`
+    let current = parseSafeAvatarUrl(url)
+    if (!current) return null
+    for (let hop = 0; hop <= MAX_AVATAR_REDIRECTS; hop += 1) {
+      const res = await fetchFn(current.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'User-Agent': 'MomAI-Emails/1.0' },
+        signal: controller ? controller.signal : undefined
+      } as any)
+      if (!res) return null
+      const status = Number((res as any).status || 0)
+      if (status >= 300 && status < 400) {
+        const location = res.headers?.get?.('location')
+        if (!location || hop === MAX_AVATAR_REDIRECTS) return null
+        const next = parseSafeAvatarUrl(new URL(String(location), current).toString())
+        if (!next) return null
+        current = next
+        continue
+      }
+      if (!res.ok) return null
+      const rawType = String(res.headers?.get?.('content-type') || '').toLowerCase()
+      const match = rawType.match(/^image\/(png|jpeg|jpg|webp|gif)/)
+      if (!match) return null
+      const subtype = match[1] === 'jpg' ? 'jpeg' : match[1]
+      const buf = await readResponseWithCap(res, MAX_REMOTE_AVATAR_BYTES, controller)
+      if (!buf || buf.length === 0 || buf.length > MAX_REMOTE_AVATAR_BYTES) return null
+      return `data:image/${subtype};base64,${buf.toString('base64')}`
+    }
+    return null
   } catch (err: any) {
     logDiag(`[AccountManager] Avatar download failed: ${describeError(err)}`)
     return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -71,6 +176,11 @@ function appendAvatarSize(url: string, size: number): string {
  * Resolves the user's original public profile photo associated with an e-mail
  * address (Gravatar, Libravatar, or verified GitHub account/commit author for
  * that exact address) and returns a bounded base64 data URL ready for storage.
+ *
+ * Privacy note (BE-14/MD-16): the third-party lookup remains enabled by default
+ * exactly as before; gating it behind explicit user consent/disclosure is a
+ * pending product decision. `MOMAI_EMAILS_DISABLE_AVATAR_LOOKUP=1` provides an
+ * opt-out switch without changing default behavior.
  */
 async function fetchAccountAvatar(
   email: string,
@@ -82,88 +192,101 @@ async function fetchAccountAvatar(
     fetchImpl || (typeof fetch === 'function' ? fetch : undefined)
   if (!fetchFn) return null
 
+  const deadline = Date.now() + AVATAR_OVERALL_TIMEOUT_MS
+  const remaining = () => deadline - Date.now()
+  const timeoutForNext = () => Math.min(AVATAR_FETCH_TIMEOUT_MS, remaining())
   const md5 = crypto.createHash('md5').update(normalized).digest('hex')
 
   // 1. Gravatar (d=404 ensures we only accept a real user-uploaded photo)
   for (const size of [128, 80]) {
+    if (remaining() <= 0) return null
     const gravatar = await downloadAvatarDataUrl(
       `https://www.gravatar.com/avatar/${md5}?d=404&s=${size}`,
-      fetchFn
+      fetchFn,
+      timeoutForNext()
     )
     if (gravatar) return gravatar
   }
 
   // 2. Libravatar
   for (const size of [128, 80]) {
+    if (remaining() <= 0) return null
     const libravatar = await downloadAvatarDataUrl(
       `https://seccdn.libravatar.org/avatar/${md5}?d=404&s=${size}`,
-      fetchFn
+      fetchFn,
+      timeoutForNext()
     )
     if (libravatar) return libravatar
   }
 
   // 3. GitHub public user lookup by exact email
-  try {
-    const userRes = await fetchFn(
-      `https://api.github.com/search/users?q=${encodeURIComponent(normalized)}+in:email&per_page=1`,
-      {
-        headers: {
-          'User-Agent': 'MomAI-Emails/1.0',
-          Accept: 'application/vnd.github+json'
-        },
-        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(AVATAR_FETCH_TIMEOUT_MS)
-          : undefined
-      } as any
-    )
-    if (userRes && userRes.ok) {
-      const data: any = await userRes.json()
-      const first = Array.isArray(data?.items) ? data.items[0] : null
-      if (first && first.type !== 'Bot' && typeof first.avatar_url === 'string' && first.avatar_url) {
-        for (const size of [128, 80]) {
-          const img = await downloadAvatarDataUrl(appendAvatarSize(first.avatar_url, size), fetchFn)
-          if (img) return img
+  if (remaining() > 0) {
+    try {
+      const userRes = await fetchFn(
+        `https://api.github.com/search/users?q=${encodeURIComponent(normalized)}+in:email&per_page=1`,
+        {
+          headers: {
+            'User-Agent': 'MomAI-Emails/1.0',
+            Accept: 'application/vnd.github+json'
+          },
+          signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(Math.max(100, timeoutForNext()))
+            : undefined
+        } as any
+      )
+      if (userRes && userRes.ok) {
+        const data: any = await userRes.json()
+        const first = Array.isArray(data?.items) ? data.items[0] : null
+        if (first && first.type !== 'Bot' && typeof first.avatar_url === 'string' && first.avatar_url) {
+          for (const size of [128, 80]) {
+            if (remaining() <= 0) return null
+            const img = await downloadAvatarDataUrl(appendAvatarSize(first.avatar_url, size), fetchFn, timeoutForNext())
+            if (img) return img
+          }
         }
       }
+    } catch (err: any) {
+      logDiag(`[AccountManager] GitHub avatar user lookup failed: ${describeError(err)}`)
     }
-  } catch (err: any) {
-    logDiag(`[AccountManager] GitHub avatar user lookup failed: ${describeError(err)}`)
   }
 
   // 4. GitHub commit author lookup by exact author email
-  try {
-    const commitRes = await fetchFn(
-      `https://api.github.com/search/commits?q=author-email:${encodeURIComponent(normalized)}&per_page=1`,
-      {
-        headers: {
-          'User-Agent': 'MomAI-Emails/1.0',
-          Accept: 'application/vnd.github.cloak-preview+json'
-        },
-        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(AVATAR_FETCH_TIMEOUT_MS)
-          : undefined
-      } as any
-    )
-    if (commitRes && commitRes.ok) {
-      const data: any = await commitRes.json()
-      const first = Array.isArray(data?.items) ? data.items[0] : null
-      const authorEmail = String(first?.commit?.author?.email || '').trim().toLowerCase()
-      const committerEmail = String(first?.commit?.committer?.email || '').trim().toLowerCase()
-      const avatarUrl = first?.author?.avatar_url
-      if (
-        first?.author?.type !== 'Bot' &&
-        typeof avatarUrl === 'string' &&
-        avatarUrl &&
-        (authorEmail === normalized || committerEmail === normalized)
-      ) {
-        for (const size of [128, 80]) {
-          const img = await downloadAvatarDataUrl(appendAvatarSize(avatarUrl, size), fetchFn)
-          if (img) return img
+  if (remaining() > 0) {
+    try {
+      const commitRes = await fetchFn(
+        `https://api.github.com/search/commits?q=author-email:${encodeURIComponent(normalized)}&per_page=1`,
+        {
+          headers: {
+            'User-Agent': 'MomAI-Emails/1.0',
+            Accept: 'application/vnd.github.cloak-preview+json'
+          },
+          signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(Math.max(100, timeoutForNext()))
+            : undefined
+        } as any
+      )
+      if (commitRes && commitRes.ok) {
+        const data: any = await commitRes.json()
+        const first = Array.isArray(data?.items) ? data.items[0] : null
+        const authorEmail = String(first?.commit?.author?.email || '').trim().toLowerCase()
+        const committerEmail = String(first?.commit?.committer?.email || '').trim().toLowerCase()
+        const avatarUrl = first?.author?.avatar_url
+        if (
+          first?.author?.type !== 'Bot' &&
+          typeof avatarUrl === 'string' &&
+          avatarUrl &&
+          (authorEmail === normalized || committerEmail === normalized)
+        ) {
+          for (const size of [128, 80]) {
+            if (remaining() <= 0) return null
+            const img = await downloadAvatarDataUrl(appendAvatarSize(avatarUrl, size), fetchFn, timeoutForNext())
+            if (img) return img
+          }
         }
       }
+    } catch (err: any) {
+      logDiag(`[AccountManager] GitHub avatar commit lookup failed: ${describeError(err)}`)
     }
-  } catch (err: any) {
-    logDiag(`[AccountManager] GitHub avatar commit lookup failed: ${describeError(err)}`)
   }
 
   return null
@@ -190,6 +313,16 @@ class AccountManager {
   private activeAccountId: string | null = null
   private pollInterval: any = null
   private immediateCheckTimer: any = null
+  private pruneTimer: any = null
+  private notificationPrefsCache: {
+    primaryOnly: boolean
+    notificationsEnabled: boolean
+    notificationsAudioEnabled: boolean
+    unreadWindowHours: 24 | 48
+  } | null = null
+  private primePromises: Map<string, Promise<void>> = new Map()
+  private networkCooldownUntil: Map<string, number> = new Map()
+  private networkFailures: Map<string, number> = new Map()
   private initialLoadPromise: Promise<boolean> | null = null
   private accountsLoaded = false
   private accountsLoadError: string | null = null
@@ -226,7 +359,7 @@ class AccountManager {
     if (deps && deps.storage) this.injectedStorage = deps.storage
     if (deps && 'avatarFetcher' in deps) {
       this.avatarFetcher = deps.avatarFetcher ?? null
-    } else if (!process.env.VITEST) {
+    } else if (!process.env.VITEST && process.env.MOMAI_EMAILS_DISABLE_AVATAR_LOOKUP !== '1') {
       this.avatarFetcher = (email: string) => fetchAccountAvatar(email)
     }
     if (typeof emailClient.setMailboxArrivalListener === 'function') {
@@ -413,25 +546,41 @@ class AccountManager {
     return total
   }
 
+  private normalizeNotificationPrefs(stored: any): {
+    primaryOnly: boolean
+    notificationsEnabled: boolean
+    notificationsAudioEnabled: boolean
+    unreadWindowHours: 24 | 48
+  } {
+    const source = stored && typeof stored === 'object' ? stored : {}
+    return {
+      primaryOnly: typeof source.primaryOnly === 'boolean' ? source.primaryOnly : true,
+      notificationsEnabled:
+        typeof source.notificationsEnabled === 'boolean' ? source.notificationsEnabled : true,
+      notificationsAudioEnabled:
+        typeof source.notificationsAudioEnabled === 'boolean' ? source.notificationsAudioEnabled : true,
+      unreadWindowHours: source.unreadWindowHours === 24 ? 24 : 48
+    }
+  }
+
   public async getNotificationPrefs(): Promise<{
     primaryOnly: boolean
     notificationsEnabled: boolean
     notificationsAudioEnabled: boolean
     unreadWindowHours: 24 | 48
   }> {
+    // Prefs are read on every event/folder operation; cache the last persisted
+    // values and invalidate/update on setNotificationPrefs.
+    if (this.notificationPrefsCache) return { ...this.notificationPrefsCache }
     if (this.useHostStorage()) {
       try {
         const stored = await this.readStoredJson('notify-prefs', this.notifyPrefsFile)
         if (stored && typeof stored === 'object') {
-          return {
-            primaryOnly: typeof stored.primaryOnly === 'boolean' ? stored.primaryOnly : true,
-            notificationsEnabled:
-              typeof stored.notificationsEnabled === 'boolean' ? stored.notificationsEnabled : true,
-            notificationsAudioEnabled:
-              typeof stored.notificationsAudioEnabled === 'boolean' ? stored.notificationsAudioEnabled : true,
-            unreadWindowHours: stored.unreadWindowHours === 24 ? 24 : 48
-          }
+          this.notificationPrefsCache = this.normalizeNotificationPrefs(stored)
+          return { ...this.notificationPrefsCache }
         }
+        this.notificationPrefsCache = this.normalizeNotificationPrefs(null)
+        return { ...this.notificationPrefsCache }
       } catch (err: any) {
         logDiag(`[AccountManager] Failed to read notification prefs from host storage: ${describeError(err)}`)
       }
@@ -440,14 +589,8 @@ class AccountManager {
     try {
       if (fs.existsSync(this.notifyPrefsFile)) {
         const parsed = JSON.parse(fs.readFileSync(this.notifyPrefsFile, 'utf8')) || {}
-        return {
-          primaryOnly: typeof parsed.primaryOnly === 'boolean' ? parsed.primaryOnly : true,
-          notificationsEnabled:
-            typeof parsed.notificationsEnabled === 'boolean' ? parsed.notificationsEnabled : true,
-          notificationsAudioEnabled:
-            typeof parsed.notificationsAudioEnabled === 'boolean' ? parsed.notificationsAudioEnabled : true,
-          unreadWindowHours: parsed.unreadWindowHours === 24 ? 24 : 48
-        }
+        this.notificationPrefsCache = this.normalizeNotificationPrefs(parsed)
+        return { ...this.notificationPrefsCache }
       }
     } catch (err: any) {
       logDiag(`[AccountManager] Failed to read notification prefs: ${describeError(err)}`)
@@ -483,7 +626,8 @@ class AccountManager {
       logDiag(`[AccountManager] Failed to persist notification prefs: ${describeError(err)}`)
       throw new Error(`Não foi possível salvar as preferências de notificação: ${describeError(err)}`)
     }
-    return next
+    this.notificationPrefsCache = { ...next }
+    return { ...next }
   }
 
   private avatarStorageKey(accountId: string): string {
@@ -832,17 +976,45 @@ class AccountManager {
     this.startBackgroundPoller()
     await this.primeInitialUids()
     // Disk cleanup runs after startup so a large cache never delays the worker.
-    const pruneTimer = setTimeout(() => {
-      try {
-        const removed = emailClient.pruneMessageCache()
-        if (removed > 0) {
-          console.log(`[AccountManager] Pruned ${removed} expired message cache dir(s)`)
+    this.pruneTimer = setTimeout(() => {
+      this.pruneTimer = null
+      void (async () => {
+        try {
+          const removed =
+            typeof emailClient.pruneMessageCacheAsync === 'function'
+              ? await emailClient.pruneMessageCacheAsync()
+              : emailClient.pruneMessageCache()
+          if (removed > 0) {
+            console.log(`[AccountManager] Pruned ${removed} expired message cache dir(s)`)
+          }
+        } catch (err: any) {
+          console.warn('[AccountManager] Cache prune failed:', err?.message || err)
         }
-      } catch (err: any) {
-        console.warn('[AccountManager] Cache prune failed:', err?.message || err)
-      }
+      })()
     }, 5000)
-    if (typeof pruneTimer.unref === 'function') pruneTimer.unref()
+    if (typeof this.pruneTimer.unref === 'function') this.pruneTimer.unref()
+  }
+
+  /** Stops timers and releases pooled IMAP sockets on worker shutdown. */
+  public dispose(): void {
+    if (this.pollInterval) {
+      clearInterval(this.pollInterval)
+      this.pollInterval = null
+    }
+    if (this.immediateCheckTimer) {
+      clearTimeout(this.immediateCheckTimer)
+      this.immediateCheckTimer = null
+    }
+    if (this.pruneTimer) {
+      clearTimeout(this.pruneTimer)
+      this.pruneTimer = null
+    }
+    this.primePromises.clear()
+    try {
+      if (typeof emailClient.releaseAllImapClients === 'function') {
+        emailClient.releaseAllImapClients()
+      }
+    } catch {}
   }
 
   private isQuotaCoolingDown(accountId: string, now: number = Date.now()): boolean {
@@ -877,6 +1049,31 @@ class AccountManager {
     }
   }
 
+  private isNetworkCoolingDown(accountId: string, now: number = Date.now()): boolean {
+    const until = this.networkCooldownUntil.get(accountId)
+    if (!until) return false
+    if (now >= until) {
+      this.networkCooldownUntil.delete(accountId)
+      return false
+    }
+    return true
+  }
+
+  private noteNetworkSuccess(accountId: string): void {
+    this.networkFailures.delete(accountId)
+    this.networkCooldownUntil.delete(accountId)
+  }
+
+  private noteNetworkFailure(accountId: string, email: string, detail: string, now: number = Date.now()): void {
+    const failures = (this.networkFailures.get(accountId) || 0) + 1
+    this.networkFailures.set(accountId, failures)
+    const base = 10_000
+    const max = 5 * 60_000
+    const cooldown = Math.min(base * Math.pow(2, Math.min(failures - 1, 5)), max)
+    this.networkCooldownUntil.set(accountId, now + cooldown)
+    this.noteNetworkBlip(accountId, email, detail, now)
+  }
+
   private noteNetworkBlip(accountId: string, email: string, detail: string, now: number = Date.now()): void {
     const lastLogged = this.lastNetworkLogAt.get(accountId)
     if (connectionPolicy.shouldEmitLog(lastLogged, now, connectionPolicy.NETWORK_LOG_COOLDOWN_MS)) {
@@ -897,9 +1094,21 @@ class AccountManager {
     this.suppressedQuotaWarnings.delete(accountId)
     this.lastNetworkLogAt.delete(accountId)
     this.suppressedNetworkWarnings.delete(accountId)
+    this.networkCooldownUntil.delete(accountId)
+    this.networkFailures.delete(accountId)
   }
 
-  public async primeAccount(accId: string, acc: any): Promise<void> {
+  public primeAccount(accId: string, acc: any): Promise<void> {
+    const existing = this.primePromises.get(accId)
+    if (existing) return existing
+    const task = this.runPrimeAccount(accId, acc).finally(() => {
+      if (this.primePromises.get(accId) === task) this.primePromises.delete(accId)
+    })
+    this.primePromises.set(accId, task)
+    return task
+  }
+
+  private async runPrimeAccount(accId: string, acc: any): Promise<void> {
     try {
       if (!this.seenUids.has(accId)) {
         this.seenUids.set(accId, new Set())
@@ -910,17 +1119,24 @@ class AccountManager {
       const status = await emailClient.getMailboxStatus(acc, 'INBOX')
       if (status.ok) {
         this.unreadCounts.set(accId, status.unseen || 0)
-      } else if (connectionPolicy.classifyImapError(status.error || '') === 'quota') {
-        this.noteQuotaHit(accId, acc.email)
+      } else {
+        const statusKind = connectionPolicy.classifyImapError(status.error || '')
+        if (statusKind === 'quota') {
+          this.noteQuotaHit(accId, acc.email)
+        } else if (statusKind === 'network') {
+          this.noteNetworkFailure(accId, acc.email, String(status.error || 'network error'))
+        }
       }
 
       const hasValidUidNext = status.ok && typeof status.uidNext === 'number' && status.uidNext > 1
       let validUids: number[] = []
+      let fetchSucceeded = false
       let hadConnectivityIssue = !status.ok
       if (!hasValidUidNext) {
         try {
           // 2. Fallback: fetch recent messages only when STATUS did not provide uidNext.
           const res = await emailClient.fetchMessages(acc, 'INBOX', 50, false)
+          fetchSucceeded = true
           const messages = Array.isArray(res) ? res : (res?.messages || [])
           validUids = messages.map((m: any) => m.uid || 0).filter((u: number) => u > 0)
           for (const u of validUids) {
@@ -933,37 +1149,44 @@ class AccountManager {
           if (kind === 'quota') {
             this.noteQuotaHit(accId, acc.email)
           } else if (kind === 'network') {
-            this.noteNetworkBlip(accId, acc.email, detail)
+            this.noteNetworkFailure(accId, acc.email, detail)
           } else {
             console.warn(`[AccountManager] Prime fetch warning for ${acc.email}:`, detail)
           }
         }
       }
 
-      // 3. Resolve the UID baseline:
-      // Per RFC 3501, uidNext is strictly greater than any existing UID.
-      let latestUid = 0
-      if (hasValidUidNext) {
-        latestUid = status.uidNext - 1
-      } else if (validUids.length > 0) {
-        latestUid = Math.max(...validUids)
-      }
-
+      if (status.ok || fetchSucceeded) this.noteNetworkSuccess(accId)
       if (!hadConnectivityIssue) this.noteQuotaSuccess(accId)
 
-      this.lastSeenUids.set(accId, latestUid)
-      console.log(`[AccountManager] Primed account ${acc.email}. lastSeenUid: ${latestUid}, unseen: ${status.unseen || 0}`)
+      // 3. Resolve the UID baseline:
+      // Per RFC 3501, uidNext is strictly greater than any existing UID.
+      // A failed prime must leave the baseline unset so the next poll retries
+      // instead of treating baseline 0 as "every message is new".
+      if (hasValidUidNext) {
+        const latestUid = status.uidNext - 1
+        this.lastSeenUids.set(accId, latestUid)
+        console.log(`[AccountManager] Primed account ${acc.email}. lastSeenUid: ${latestUid}, unseen: ${status.unseen || 0}`)
+      } else if (fetchSucceeded) {
+        const latestUid = validUids.length > 0 ? Math.max(...validUids) : 0
+        this.lastSeenUids.set(accId, latestUid)
+        console.log(`[AccountManager] Primed account ${acc.email}. lastSeenUid: ${latestUid}, unseen: ${status.unseen || 0}`)
+      } else {
+        this.lastSeenUids.delete(accId)
+        console.warn(`[AccountManager] Prime incomplete for ${acc.email}; baseline remains unset and will retry`)
+      }
     } catch (err: any) {
-      this.lastSeenUids.set(accId, 0)
       const kind = connectionPolicy.classifyImapError(err)
       const detail = err?.message || String(err)
       if (kind === 'quota') {
         this.noteQuotaHit(accId, acc.email)
       } else if (kind === 'network') {
-        this.noteNetworkBlip(accId, acc.email, detail)
+        this.noteNetworkFailure(accId, acc.email, detail)
       } else {
         console.warn(`[AccountManager] Prime failed for ${acc.email}:`, detail)
       }
+      // Do not pin baseline to 0 on failure: leave it unset so the next cycle retries.
+      this.lastSeenUids.delete(accId)
     }
   }
 
@@ -1117,8 +1340,8 @@ class AccountManager {
   }
 
   public getAccount(id?: string): any | null {
-    if (id && this.accounts.has(id)) {
-      return this.accounts.get(id)!
+    if (id) {
+      return this.accounts.has(id) ? this.accounts.get(id)! : null
     }
     if (this.activeAccountId && this.accounts.has(this.activeAccountId)) {
       return this.accounts.get(this.activeAccountId)!
@@ -1181,7 +1404,7 @@ class AccountManager {
     if (typeof data.email !== 'string' || !data.email.trim() || !data.email.includes('@')) {
       return { ok: false, error: 'Informe um endereço de e-mail válido.', persisted: false }
     }
-    if (typeof data.password !== 'string' || !data.password.replace(/\s+/g, '')) {
+    if (typeof data.password !== 'string' || !data.password.trim()) {
       return { ok: false, error: 'Informe a senha ou senha de aplicativo da conta.', persisted: false }
     }
     if (data.provider !== undefined && typeof data.provider !== 'string') {
@@ -1205,9 +1428,11 @@ class AccountManager {
     if (smtpShapeError) return { ok: false, error: smtpShapeError, persisted: false }
 
     const email = data.email.trim()
-    const password = data.password.replace(/\s+/g, '') // remove spaces from 16-digit app passwords
     const detected = detectProviderFromEmail(email)
     const providerId = (data.provider && data.provider.trim() ? data.provider.trim() : detected) as string
+    // Only app-password providers (Gmail/Outlook/Hotmail/Yahoo) drop spaces;
+    // custom IMAP/SMTP passwords keep their characters verbatim.
+    const password = normalizeProviderPassword(providerId, data.password)
     const preset = (PROVIDERS as any)[providerId] || PROVIDERS.custom
     const allowPrivateHost = data.allowPrivateHost === true
 
@@ -1355,6 +1580,7 @@ class AccountManager {
     this.pollInterval = setInterval(async () => {
       await this.checkAllAccountsForNewEmails()
     }, 8000)
+    if (typeof this.pollInterval?.unref === 'function') this.pollInterval.unref()
   }
 
   public scheduleImmediateCheck(delayMs = 300): void {
@@ -1428,9 +1654,10 @@ class AccountManager {
     try {
       for (const [accId, acc] of this.accounts.entries()) {
         try {
-          // Skip background retries while the server limit is cooling down.
-          // Foreground user actions still try on demand; only the poller waits.
+          // Skip background retries while the server limit or network is
+          // cooling down. Foreground user actions still try on demand.
           if (this.isQuotaCoolingDown(accId)) continue
+          if (this.isNetworkCoolingDown(accId)) continue
           if (!this.seenUids.has(accId)) this.seenUids.set(accId, new Set())
           const accountSeen = this.seenUids.get(accId)!
 
@@ -1445,9 +1672,17 @@ class AccountManager {
           const status = await emailClient.getMailboxStatus(acc, 'INBOX')
           if (status.ok) {
             this.unreadCounts.set(accId, status.unseen || 0)
-          } else if (connectionPolicy.classifyImapError(status.error || '') === 'quota') {
-            this.noteQuotaHit(accId, acc.email)
-            continue
+            this.noteNetworkSuccess(accId)
+          } else {
+            const statusKind = connectionPolicy.classifyImapError(status.error || '')
+            if (statusKind === 'quota') {
+              this.noteQuotaHit(accId, acc.email)
+              continue
+            }
+            if (statusKind === 'network') {
+              this.noteNetworkFailure(accId, acc.email, String(status.error || 'network error'))
+              continue
+            }
           }
 
           const prevSeen = this.lastSeenUids.get(accId)!
@@ -1459,6 +1694,7 @@ class AccountManager {
           const uidNext = status.ok ? Number(status.uidNext || 0) : 0
           if (uidNext > 1 && uidNext - 1 <= prevSeen) {
             this.noteQuotaSuccess(accId)
+            this.noteNetworkSuccess(accId)
             continue
           }
 
@@ -1467,12 +1703,14 @@ class AccountManager {
           const messages = Array.isArray(res) ? res : (res?.messages || [])
           if (!messages || messages.length === 0) {
             this.noteQuotaSuccess(accId)
+            this.noteNetworkSuccess(accId)
             continue
           }
 
           const validUids = messages.map((m: any) => m.uid || 0).filter((u: number) => u > 0)
           if (validUids.length === 0) {
             this.noteQuotaSuccess(accId)
+            this.noteNetworkSuccess(accId)
             continue
           }
 
@@ -1520,13 +1758,14 @@ class AccountManager {
             for (const u of validUids) accountSeen.add(u)
           }
           this.noteQuotaSuccess(accId)
+          this.noteNetworkSuccess(accId)
         } catch (err: any) {
           const kind = connectionPolicy.classifyImapError(err)
           const detail = err?.message || String(err)
           if (kind === 'quota') {
             this.noteQuotaHit(accId, acc.email)
           } else if (kind === 'network') {
-            this.noteNetworkBlip(accId, acc.email, detail)
+            this.noteNetworkFailure(accId, acc.email, detail)
           } else {
             console.warn(`[AccountManager] Background check error for ${acc.email}:`, detail)
           }

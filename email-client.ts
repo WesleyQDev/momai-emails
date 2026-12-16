@@ -9,7 +9,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const net = require('node:net')
-const { execFile } = require('node:child_process')
+const crypto = require('node:crypto')
+const { spawn } = require('node:child_process')
 const { ImapFlow } = require('imapflow')
 const nodemailer = require('nodemailer')
 const { simpleParser } = require('mailparser')
@@ -40,6 +41,33 @@ function getAttachmentsBaseDir(): string {
   return path.join(os.tmpdir(), 'momai-emails-attachments')
 }
 
+// Worker-side user-visible placeholders localized with the same MOMAI_LOCALE
+// contract used by runtime.ts (kept inline because the worker bundle has no
+// dependency on the UI locale JSON files).
+const _CLIENT_LOCALE_STRINGS: Record<string, Record<string, string>> = {
+  'pt-BR': { noSubject: '(Sem assunto)', unknownSender: 'Desconhecido', unknownAddress: 'desconhecido@email.com' },
+  'en-US': { noSubject: '(No subject)', unknownSender: 'Unknown', unknownAddress: 'unknown@email.invalid' },
+  es: { noSubject: '(Sin asunto)', unknownSender: 'Desconocido', unknownAddress: 'desconocido@email.invalid' },
+  de: { noSubject: '(Kein Betreff)', unknownSender: 'Unbekannt', unknownAddress: 'unbekannt@email.invalid' },
+  fr: { noSubject: '(Sans objet)', unknownSender: 'Inconnu', unknownAddress: 'inconnu@email.invalid' },
+  it: { noSubject: '(Nessun oggetto)', unknownSender: 'Sconosciuto', unknownAddress: 'sconosciuto@email.invalid' }
+}
+
+function getClientWorkerLocale(): string {
+  const raw = String(process.env.MOMAI_LOCALE || '').trim().toLowerCase()
+  if (raw.startsWith('en')) return 'en-US'
+  if (raw.startsWith('es')) return 'es'
+  if (raw.startsWith('de')) return 'de'
+  if (raw.startsWith('fr')) return 'fr'
+  if (raw.startsWith('it')) return 'it'
+  return 'pt-BR'
+}
+
+function clientLocaleText(key: string): string {
+  const locale = getClientWorkerLocale()
+  return (_CLIENT_LOCALE_STRINGS[locale] || _CLIENT_LOCALE_STRINGS['pt-BR'])[key] || key
+}
+
 /**
  * Turns arbitrary IMAP values (account email, folder path, message id) into a
  * single portable path segment so cache directories never contain characters
@@ -52,15 +80,136 @@ function sanitizeCacheSegment(value: unknown): string {
 }
 
 /**
- * Per-message cache directory scoped by account, folder and UID. IMAP UIDs are
- * only unique inside a mailbox, so the folder must be part of the path or the
- * same UID in two folders would share (and cross-contaminate) the cache.
+ * Collision-resistant cache segment: a readable sanitized prefix plus a short
+ * hash of the original value. The previous lossy sanitizer made values such as
+ * `a+b@x` and `a_b@x` share a directory (cross-account body leak).
  */
-function getMessageCacheDir(account: any, folder: string, uid: string | number): string {
+function collisionSafeCacheSegment(value: unknown): string {
+  const raw = String(value ?? '')
+  const readable = (sanitizeCacheSegment(raw) || 'x').slice(0, 48)
+  const hash = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12)
+  return `${readable}-${hash}`
+}
+
+function getAccountCacheIdentity(account: any): string {
+  const raw = String(account?.id || account?.email || 'default')
+  // E-mail addresses are case-insensitive; keep account ids verbatim.
+  return account?.id ? raw : raw.toLowerCase()
+}
+
+function getFolderCacheIdentity(folder: unknown): string {
+  return String(folder || 'inbox')
+}
+
+function getUidValiditySegment(uidValidity: unknown): string {
+  const numeric = Number(uidValidity)
+  return Number.isSafeInteger(numeric) && numeric > 0 ? `v${numeric}` : 'v0'
+}
+
+/**
+ * Per-message cache directory scoped by account, folder, UIDVALIDITY and UID.
+ * IMAP UIDs are only unique inside a mailbox and are reused when a mailbox is
+ * recreated (UIDVALIDITY changes), so both are part of the path.
+ */
+function getMessageCacheDir(
+  account: any,
+  folder: string,
+  uid: string | number,
+  uidValidity?: string | number
+): string {
+  const accountKey = collisionSafeCacheSegment(getAccountCacheIdentity(account))
+  const folderKey = collisionSafeCacheSegment(getFolderCacheIdentity(folder))
+  const uidKey = collisionSafeCacheSegment(uid === '' || uid === undefined || uid === null ? 'unknown' : uid)
+  return path.join(
+    getAttachmentsBaseDir(),
+    accountKey,
+    folderKey,
+    getUidValiditySegment(uidValidity),
+    uidKey
+  )
+}
+
+function getMessageCacheFolderRoot(account: any, folder: string): string {
+  return path.join(
+    getAttachmentsBaseDir(),
+    collisionSafeCacheSegment(getAccountCacheIdentity(account)),
+    collisionSafeCacheSegment(getFolderCacheIdentity(folder))
+  )
+}
+
+/**
+ * Legacy (pre-fix) cache path: lossy account/folder/uid segments, no
+ * UIDVALIDITY. Kept only for validated one-way migration and cleanup.
+ */
+function getLegacyMessageCacheDir(account: any, folder: string, uid: string | number): string {
   const accountKey = sanitizeCacheSegment(account?.email || account?.id || 'default') || 'default'
   const folderKey = sanitizeCacheSegment(folder || 'inbox') || 'inbox'
   const uidKey = sanitizeCacheSegment(uid) || 'unknown'
   return path.join(getAttachmentsBaseDir(), accountKey, folderKey, uidKey)
+}
+
+function isNewCacheSegment(name: string): boolean {
+  return /-[0-9a-f]{12}$/.test(String(name || ''))
+}
+
+function getClientUidValidity(client: any): number {
+  const value = Number(client?.mailbox?.uidValidity)
+  return Number.isSafeInteger(value) && value > 0 ? value : 0
+}
+
+/**
+ * Validates cached message metadata against the requested account/folder/uid
+ * before trusting a disk hit. This also prevents a legacy cache written under
+ * a colliding sanitized path from leaking another account's body.
+ */
+function isCachedMessageFor(cached: any, account: any, folder: string, uid: string | number): boolean {
+  if (!cached || typeof cached !== 'object') return false
+  const cachedUid = cached.uid !== undefined ? String(cached.uid) : String(cached.id ?? '')
+  if (cachedUid !== String(uid)) return false
+  const expectedAccount = String(account?.id || account?.email || '')
+  if (expectedAccount && cached.accountId && String(cached.accountId) !== expectedAccount) return false
+  if (folder && cached.folder && String(cached.folder) !== String(folder)) return false
+  return true
+}
+
+/**
+ * Lazily migrates a legacy cache directory only when its metadata proves it
+ * belongs to this exact account/folder/uid. Otherwise the old directory is
+ * left untouched as an orphan (never deleted) to avoid cross-account leaks.
+ */
+function migrateLegacyMessageCache(
+  account: any,
+  folder: string,
+  uid: string | number,
+  targetDir: string
+): boolean {
+  const legacyDir = getLegacyMessageCacheDir(account, folder, uid)
+  if (legacyDir === targetDir || !fs.existsSync(legacyDir) || fs.existsSync(targetDir)) return false
+  let validated = false
+  try {
+    const meta = JSON.parse(fs.readFileSync(path.join(legacyDir, 'message_parsed.json'), 'utf8'))
+    validated = isCachedMessageFor(meta, account, folder, uid)
+  } catch {
+    validated = false
+  }
+  if (!validated) return false
+  try {
+    fs.mkdirSync(path.dirname(targetDir), { recursive: true })
+    try {
+      fs.renameSync(legacyDir, targetDir)
+    } catch {
+      // Cross-device or locked rename: copy without deleting the source so a
+      // failure can never destroy the user's cached files.
+      if (typeof fs.cpSync === 'function') {
+        fs.cpSync(legacyDir, targetDir, { recursive: true })
+      } else {
+        return false
+      }
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -235,6 +384,43 @@ function getOpenExtension(filePath: string): string {
 
 function isBlockedAttachmentExtension(filePath: string): boolean {
   return BLOCKED_OPEN_EXTENSIONS.has(getOpenExtension(filePath))
+}
+
+const RESERVED_ATTACHMENT_FILENAMES = new Set(['message_parsed.json'])
+const WINDOWS_RESERVED_BASENAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
+function sanitizeAttachmentFileName(raw: unknown): string {
+  const base = String(raw ?? '').split(/[\\/]/).pop() || ''
+  let name = base
+    .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '_')
+    .replace(/[. ]+$/g, '')
+    .trim()
+  if (!name) name = 'anexo'
+  const dot = name.indexOf('.')
+  const stem = dot >= 0 ? name.slice(0, dot) : name
+  if (WINDOWS_RESERVED_BASENAMES.test(stem)) name = `_${name}`
+  if (RESERVED_ATTACHMENT_FILENAMES.has(name.toLowerCase())) name = `_${name}`
+  return name
+}
+
+/**
+ * Allocates a unique, portable attachment file name inside one message cache
+ * directory. Reserved cache files (message_parsed.json) and duplicates are
+ * renamed instead of overwriting each other or extension metadata.
+ */
+function allocateAttachmentFileName(rawFilename: unknown, usedLowerNames: Set<string>): string {
+  const safe = sanitizeAttachmentFileName(rawFilename)
+  let candidate = safe
+  let counter = 2
+  const dot = safe.lastIndexOf('.')
+  const stem = dot > 0 ? safe.slice(0, dot) : safe
+  const ext = dot > 0 ? safe.slice(dot) : ''
+  while (usedLowerNames.has(candidate.toLowerCase())) {
+    candidate = `${stem} (${counter})${ext}`
+    counter += 1
+  }
+  usedLowerNames.add(candidate.toLowerCase())
+  return candidate
 }
 
 function findAttachmentForFilename(attachments: any, filename?: string): any | null {
@@ -633,55 +819,192 @@ const MESSAGE_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
 /**
  * Removes the local cache (parsed body, attachments and thumbnails) of one
- * message. Called after delete/move so content the user removed stops living
- * on disk; the copy on the mail server is never touched.
+ * message across every UIDVALIDITY version (and the legacy path). Called
+ * after delete/move so content the user removed stops living on disk; the
+ * copy on the mail server is never touched.
  */
-function invalidateMessageCache(account: any, folder: string, uid: string | number): void {
+function invalidateMessageCache(
+  account: any,
+  folder: string,
+  uid: string | number,
+  uidValidity?: string | number
+): void {
+  const uidKey = collisionSafeCacheSegment(uid === '' || uid === undefined || uid === null ? 'unknown' : uid)
   try {
-    fs.rmSync(getMessageCacheDir(account, folder, uid), { recursive: true, force: true })
+    const folderRoot = getMessageCacheFolderRoot(account, folder)
+    if (uidValidity !== undefined && uidValidity !== null) {
+      fs.rmSync(path.join(folderRoot, getUidValiditySegment(uidValidity), uidKey), {
+        recursive: true,
+        force: true
+      })
+    } else {
+      for (const entry of fs.readdirSync(folderRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^v\d+$/.test(entry.name)) continue
+        fs.rmSync(path.join(folderRoot, entry.name, uidKey), { recursive: true, force: true })
+      }
+    }
   } catch {
     // Cache removal is best effort and must never break the mail operation.
   }
+  try {
+    fs.rmSync(getLegacyMessageCacheDir(account, folder, uid), { recursive: true, force: true })
+  } catch {
+    // Legacy cache cleanup is best effort as well.
+  }
+}
+
+const PRUNE_BATCH_SIZE = 50
+
+function removeExpiredCacheDirSync(dir: string, now: number, maxAgeMs: number): boolean {
+  try {
+    const st = fs.statSync(dir)
+    if (now - st.mtimeMs > maxAgeMs) {
+      fs.rmSync(dir, { recursive: true, force: true })
+      return true
+    }
+  } catch {}
+  return false
 }
 
 /**
- * Age-based cleanup of the whole message cache (base/account/folder/uid).
- * Runs in the background on worker startup; returns how many message
- * directories were removed. Failures are ignored on purpose.
+ * Age-based cleanup of the whole message cache. Understands both the current
+ * layout (base/account/folder/v<uidvalidity>/uid) and the legacy layout
+ * (base/account/folder/uid); only expired message directories are removed.
  */
 function pruneMessageCache(maxAgeMs: number = MESSAGE_CACHE_MAX_AGE_MS): number {
   const base = getAttachmentsBaseDir()
   let removed = 0
   const now = Date.now()
-
-  const walk = (dir: string, depth: number): void => {
-    let entries: any[]
+  let accountEntries: any[]
+  try {
+    accountEntries = fs.readdirSync(base, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  for (const accountEntry of accountEntries) {
+    if (!accountEntry.isDirectory()) continue
+    const accountDir = path.join(base, accountEntry.name)
+    let folderEntries: any[]
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true })
+      folderEntries = fs.readdirSync(accountDir, { withFileTypes: true })
     } catch {
-      return
+      continue
     }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue
-      const full = path.join(dir, entry.name)
-      const childDepth = depth + 1
-      if (childDepth >= 3) {
-        try {
-          const st = fs.statSync(full)
-          if (now - st.mtimeMs > maxAgeMs) {
-            fs.rmSync(full, { recursive: true, force: true })
-            removed += 1
+    for (const folderEntry of folderEntries) {
+      if (!folderEntry.isDirectory()) continue
+      const folderDir = path.join(accountDir, folderEntry.name)
+      let folderChildren: any[]
+      try {
+        folderChildren = fs.readdirSync(folderDir, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      if (isNewCacheSegment(folderEntry.name)) {
+        for (const validityEntry of folderChildren) {
+          if (!validityEntry.isDirectory() || !/^v\d+$/.test(validityEntry.name)) continue
+          const validityDir = path.join(folderDir, validityEntry.name)
+          let uidEntries: any[]
+          try {
+            uidEntries = fs.readdirSync(validityDir, { withFileTypes: true })
+          } catch {
             continue
           }
-        } catch {
-          continue
+          for (const uidEntry of uidEntries) {
+            if (!uidEntry.isDirectory()) continue
+            if (removeExpiredCacheDirSync(path.join(validityDir, uidEntry.name), now, maxAgeMs)) {
+              removed += 1
+            }
+          }
+        }
+      } else {
+        // Legacy layout: children are message (uid) directories.
+        for (const uidEntry of folderChildren) {
+          if (!uidEntry.isDirectory()) continue
+          if (removeExpiredCacheDirSync(path.join(folderDir, uidEntry.name), now, maxAgeMs)) {
+            removed += 1
+          }
         }
       }
-      walk(full, childDepth)
     }
   }
+  return removed
+}
 
-  walk(base, 0)
+/**
+ * Async/batched version of pruneMessageCache for worker startup so walking a
+ * large cache never blocks the event loop. Yields between batches.
+ */
+async function pruneMessageCacheAsync(maxAgeMs: number = MESSAGE_CACHE_MAX_AGE_MS): Promise<number> {
+  const fsp = fs.promises
+  const base = getAttachmentsBaseDir()
+  let removed = 0
+  let processed = 0
+  const now = Date.now()
+  const maybeYield = async () => {
+    processed += 1
+    if (processed % PRUNE_BATCH_SIZE === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+  }
+  const removeExpired = async (dir: string): Promise<boolean> => {
+    try {
+      const st = await fsp.stat(dir)
+      if (now - st.mtimeMs > maxAgeMs) {
+        await fsp.rm(dir, { recursive: true, force: true })
+        return true
+      }
+    } catch {}
+    return false
+  }
+  let accountEntries: any[]
+  try {
+    accountEntries = await fsp.readdir(base, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  for (const accountEntry of accountEntries) {
+    if (!accountEntry.isDirectory()) continue
+    const accountDir = path.join(base, accountEntry.name)
+    let folderEntries: any[]
+    try {
+      folderEntries = await fsp.readdir(accountDir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const folderEntry of folderEntries) {
+      if (!folderEntry.isDirectory()) continue
+      const folderDir = path.join(accountDir, folderEntry.name)
+      let folderChildren: any[]
+      try {
+        folderChildren = await fsp.readdir(folderDir, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      if (isNewCacheSegment(folderEntry.name)) {
+        for (const validityEntry of folderChildren) {
+          if (!validityEntry.isDirectory() || !/^v\d+$/.test(validityEntry.name)) continue
+          const validityDir = path.join(folderDir, validityEntry.name)
+          let uidEntries: any[]
+          try {
+            uidEntries = await fsp.readdir(validityDir, { withFileTypes: true })
+          } catch {
+            continue
+          }
+          for (const uidEntry of uidEntries) {
+            if (!uidEntry.isDirectory()) continue
+            await maybeYield()
+            if (await removeExpired(path.join(validityDir, uidEntry.name))) removed += 1
+          }
+        }
+      } else {
+        for (const uidEntry of folderChildren) {
+          if (!uidEntry.isDirectory()) continue
+          await maybeYield()
+          if (await removeExpired(path.join(folderDir, uidEntry.name))) removed += 1
+        }
+      }
+    }
+  }
   return removed
 }
 
@@ -689,6 +1012,7 @@ function pruneMessageCache(maxAgeMs: number = MESSAGE_CACHE_MAX_AGE_MS): number 
 // an inline base64 copy so the reader can draw a fallback preview without I/O.
 const DOCUMENT_THUMBNAIL_WIDTH = 400
 const MAX_INLINE_PDF_BYTES = 15 * 1024 * 1024
+const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024
 
 interface ConnectionTestResult {
   ok: boolean
@@ -725,6 +1049,7 @@ const IMAP_GREETING_TIMEOUT_MS = 10000
 const IMAP_SOCKET_TIMEOUT_MS = 30000
 const IMAP_LOCK_TIMEOUT_MS = 15000
 const IMAP_OPERATION_TIMEOUT_MS = 35000
+const SMTP_SEND_TIMEOUT_MS = 120000
 
 /**
  * Upper bound for reading one folder page (lock + search + fetch). Kept below
@@ -732,6 +1057,10 @@ const IMAP_OPERATION_TIMEOUT_MS = 35000
  * with a cause, instead of an opaque client-side timeout.
  */
 const IMAP_LIST_TIMEOUT_MS = 25000
+
+/** Bounds for best-effort category lookups so one slow search cannot stall a listing. */
+const CATEGORY_SEARCH_TIMEOUT_MS = 10000
+const CATEGORY_LOOKUP_DEADLINE_MS = 20000
 
 /**
  * A transient failure gets one more attempt on a fresh socket, inside the same
@@ -751,18 +1080,69 @@ const FOLDER_READ_MIN_RETRY_BUDGET_MS = 4000
 /** Folder reads slower than this are reported as info so slow servers show up. */
 const SLOW_FOLDER_READ_WARN_MS = 8000
 
+function createAbortError(message = 'Operação cancelada.'): Error {
+  const err = new Error(message) as Error & { code?: string }
+  err.name = 'AbortError'
+  err.code = 'ABORT_ERR'
+  return err
+}
+
+function createTimeoutError(message: string): Error {
+  const err = new Error(message) as Error & { code?: string }
+  err.code = 'ETIMEDOUT'
+  return err
+}
+
+function isAbortError(err: any): boolean {
+  return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
+}
+
+function throwIfAborted(signal?: any): void {
+  if (!signal || !signal.aborted) return
+  const reason = signal.reason
+  throw reason instanceof Error ? reason : createAbortError()
+}
+
 /**
- * Wraps a promise with a timeout. Rejects with an error if the timeout expires.
+ * Wraps a promise with a timeout and optional AbortSignal. Rejects with an
+ * error if the timeout expires or the signal aborts. Note: underlying
+ * operations that do not natively accept an AbortSignal are cleaned up by the
+ * caller (socket release / transporter close).
  */
-function withTimeout<T>(promise: Promise<T>, ms: number, errorMsg: string): Promise<T> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  errorMsg: string,
+  signal?: any
+): Promise<T> {
+  if (signal?.aborted) {
+    promise.catch(() => {})
+    return Promise.reject(createAbortError())
+  }
   let timer: NodeJS.Timeout | null = null
-  const timeoutPromise = new Promise<never>((_, reject) => {
+  let onAbort: (() => void) | null = null
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      if (signal && onAbort) {
+        try { signal.removeEventListener('abort', onAbort) } catch {}
+      }
+      fn()
+    }
     timer = setTimeout(() => {
-      reject(new Error(errorMsg))
+      finish(() => reject(createTimeoutError(errorMsg)))
     }, ms)
-  })
-  return Promise.race([promise, timeoutPromise]).finally(() => {
-    if (timer) clearTimeout(timer)
+    if (signal) {
+      onAbort = () => finish(() => reject(createAbortError()))
+      try { signal.addEventListener('abort', onAbort, { once: true }) } catch {}
+    }
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (err) => finish(() => reject(err))
+    )
   })
 }
 
@@ -815,7 +1195,7 @@ function buildImapClientOptions(account: any) {
 /**
  * Creates an ImapFlow client instance for the specified account.
  */
-function createImapClient(account: any, logger = false) {
+function createImapClient(account: any) {
   const client = new ImapFlow(buildImapClientOptions(account))
   client.on('error', (err: any) => {
     console.warn(
@@ -882,35 +1262,38 @@ async function getConnectedImapClient(account: any) {
   }
 
   const connectTask = (async () => {
+    let instance: any = null
     try {
       if (client) {
-        try { client.logout().catch(() => {}) } catch {}
-        imapPool.delete(key)
+        const stale = client
+        try { stale.logout().catch(() => {}) } catch {}
+        if (imapPool.get(key) === stale) imapPool.delete(key)
       }
 
-      client = createImapClient(account)
-      client.on('close', () => {
-        imapPool.delete(key)
+      instance = createImapClient(account)
+      client = instance
+      instance.on('close', () => {
+        if (imapPool.get(key) === instance) imapPool.delete(key)
       })
-      client.on('error', () => {
-        imapPool.delete(key)
+      instance.on('error', () => {
+        if (imapPool.get(key) === instance) imapPool.delete(key)
       })
-      client.on('exists', (event: any) => {
+      instance.on('exists', (event: any) => {
         try {
           const count = Number(event?.count || 0)
           const prevCount = Number(event?.prevCount || 0)
-          const pathUpper = String(event?.path || client?.mailbox?.path || 'INBOX').toUpperCase()
+          const pathUpper = String(event?.path || instance?.mailbox?.path || 'INBOX').toUpperCase()
           if (count > prevCount && pathUpper === 'INBOX') {
             mailboxArrivalListener?.(key)
           }
         } catch {}
       })
 
-      const connectPromise = client.connect()
+      const connectPromise = instance.connect()
       let timer: NodeJS.Timeout | null = null
       const timeoutPromise = new Promise((_, reject) => {
         timer = setTimeout(() => {
-          try { client.close() } catch {}
+          try { instance.close() } catch {}
           reject(new Error(`Timeout de conexão IMAP após ${IMAP_CONNECTION_TIMEOUT_MS}ms para ${account.imap?.host || account.email}`))
         }, IMAP_CONNECTION_TIMEOUT_MS)
       })
@@ -921,10 +1304,10 @@ async function getConnectedImapClient(account: any) {
         if (timer) clearTimeout(timer)
       }
 
-      imapPool.set(key, client)
-      return client
+      imapPool.set(key, instance)
+      return instance
     } catch (err) {
-      imapPool.delete(key)
+      if (instance && imapPool.get(key) === instance) imapPool.delete(key)
       throw err
     } finally {
       connectionPromises.delete(key)
@@ -941,8 +1324,10 @@ async function getConnectedImapClient(account: any) {
 function releaseImapClient(accountId: string) {
   const client = imapPool.get(accountId)
   if (client) {
+    // Remove only if the pooled entry is still this exact instance; a stale
+    // close/error event must never evict a newer reconnected client.
+    if (imapPool.get(accountId) === client) imapPool.delete(accountId)
     try { client.logout().catch(() => {}) } catch {}
-    imapPool.delete(accountId)
   }
 }
 
@@ -950,10 +1335,11 @@ function releaseImapClient(accountId: string) {
  * Release all active IMAP clients from the pool (e.g. on worker shutdown)
  */
 function releaseAllImapClients() {
-  for (const client of imapPool.values()) {
+  const clients = Array.from(imapPool.values())
+  imapPool.clear()
+  for (const client of clients) {
     try { client.logout().catch(() => {}) } catch {}
   }
-  imapPool.clear()
 }
 
 if (typeof process !== 'undefined' && typeof process.on === 'function') {
@@ -989,10 +1375,12 @@ function isMissingMailboxError(err: any): boolean {
  */
 function markFolderError(err: any, folder: string, message?: string): Error {
   const base = new Error(message || (err instanceof Error ? err.message : String(err)))
-  const tagged = base as Error & { folder?: string; mailboxMissing?: boolean; cause?: unknown }
+  const tagged = base as Error & { folder?: string; mailboxMissing?: boolean; cause?: unknown; code?: string; name?: string }
   tagged.folder = folder
   tagged.cause = err
   if (isMissingMailboxError(err)) tagged.mailboxMissing = true
+  if (err?.code) tagged.code = err.code
+  if (err?.name === 'AbortError') tagged.name = 'AbortError'
   return tagged
 }
 
@@ -1047,6 +1435,45 @@ async function acquireMailboxLock(
 }
 
 /**
+ * Runs a mailbox operation under a timed, self-healing mailbox lock. Every
+ * mutating path goes through this helper so a wedged socket can never hold the
+ * mailbox lock indefinitely, and an abandoned lock request is released if it
+ * is granted after the timeout.
+ */
+async function withMailboxLock<T>(
+  account: any,
+  folder: string,
+  fn: (client: any, lock: any) => Promise<T>,
+  options: {
+    timeoutMs?: number
+    lockOptions?: { readOnly?: boolean }
+    getConnectedClientFn?: (acc: any) => Promise<any>
+    signal?: any
+  } = {}
+): Promise<T> {
+  throwIfAborted(options.signal)
+  const connected = await getConnectedImapClient(account)
+  const acquired = await acquireMailboxLock(
+    account,
+    connected,
+    folder,
+    options.timeoutMs ?? IMAP_LOCK_TIMEOUT_MS,
+    options.getConnectedClientFn,
+    options.lockOptions
+  )
+  try {
+    throwIfAborted(options.signal)
+    return await fn(acquired.client, acquired.lock)
+  } finally {
+    if (acquired.lock && typeof acquired.lock.release === 'function') {
+      try {
+        acquired.lock.release()
+      } catch {}
+    }
+  }
+}
+
+/**
  * Test both IMAP and SMTP connections for an account.
  */
 async function testAccountConnection(account: any): Promise<ConnectionTestResult> {
@@ -1084,12 +1511,6 @@ async function testAccountConnection(account: any): Promise<ConnectionTestResult
   return { ok: imapOk && smtpOk, imapOk, smtpOk }
 }
 
-/**
- * Start of the unread badge window. Folder badges count only unread messages
- * received inside the recent window so historic backlogs do not inflate them.
- */
-const UNREAD_WINDOW_MS = 48 * 60 * 60 * 1000
-
 function normalizeWindowHours(value: any): number {
   return value === 24 ? 24 : 48
 }
@@ -1097,10 +1518,6 @@ function normalizeWindowHours(value: any): number {
 function getUnreadWindowStart(windowHours?: number): Date {
   const hours = normalizeWindowHours(windowHours ?? 48)
   return new Date(Date.now() - hours * 60 * 60 * 1000)
-}
-
-function getStartOfToday(): Date {
-  return getUnreadWindowStart()
 }
 
 /**
@@ -1151,9 +1568,7 @@ async function countUnreadInWindowInFolder(client: any, folderPath: string, wind
   }
 }
 
-async function countUnreadTodayInFolder(client: any, folderPath: string): Promise<number | null> {
-  return countUnreadInWindowInFolder(client, folderPath)
-}
+
 
 const inFlightMailboxes = new Map<string, Promise<any>>()
 const mailboxesCache = new Map<string, { folders: any[]; timestamp: number }>()
@@ -1391,10 +1806,16 @@ async function resolveGmailCategories(client: any, uids: number[]): Promise<Map<
 
     // Gmail assigns exactly one category per message; whatever is absent from
     // the non-primary buckets is Primary. Run sequentially to avoid socket
-    // collisions on imapflow client.
+    // collisions on imapflow client, bounded by per-search timeouts/deadline.
+    const deadline = Date.now() + CATEGORY_LOOKUP_DEADLINE_MS
     const gmailCategories = ['promotions', 'social', 'updates', 'forums']
     for (const gmailCategory of gmailCategories) {
-      const found = await client.search({ uid: uidRange, gmraw: `category:${gmailCategory}` }, { uid: true })
+      if (Date.now() >= deadline) throw new Error('Category lookup deadline exceeded')
+      const found = await withTimeout(
+        Promise.resolve(client.search({ uid: uidRange, gmraw: `category:${gmailCategory}` }, { uid: true })),
+        CATEGORY_SEARCH_TIMEOUT_MS,
+        `Timeout ao consultar categoria ${gmailCategory} no Gmail`
+      )
       for (const uid of Array.isArray(found) ? found : []) {
         const numeric = Number(uid)
         if (wantedSet.has(numeric) && !resolved.has(numeric)) {
@@ -1429,34 +1850,61 @@ async function applyGmailCategories(client: any, messages: any[], enabled: boole
  */
 async function resolveGmailCategoriesForMessages(account: any, messages: any[]): Promise<void> {
   if (!Array.isArray(messages) || messages.length === 0) return
-  let client: any
   try {
-    client = await getConnectedImapClient(account)
-  } catch {
-    return
-  }
-  let lock: any = null
-  try {
-    lock = await client.getMailboxLock('INBOX')
-    await applyGmailCategories(client, messages, true)
+    await withMailboxLock(account, 'INBOX', async (client) => {
+      await applyGmailCategories(client, messages, true)
+    })
   } catch {
     // Best effort: notifications fall back to the local classifier.
-  } finally {
-    if (lock && typeof lock.release === 'function') {
-      try {
-        lock.release()
-      } catch {}
-    }
   }
+}
+
+const MAX_SNIPPET_CHARS = 150
+
+function extractSnippetFromFetchMessage(msg: any, fallbackSubject: string): string {
+  try {
+    const parts = msg?.bodyParts
+    if (parts && typeof parts === 'object') {
+      const candidates: Buffer[] = []
+      if (typeof parts.values === 'function') {
+        for (const value of parts.values()) {
+          if (Buffer.isBuffer(value) && value.length > 0) candidates.push(value)
+        }
+      } else {
+        for (const value of Object.values(parts)) {
+          if (Buffer.isBuffer(value) && value.length > 0) candidates.push(value as Buffer)
+        }
+      }
+      for (const buf of candidates) {
+        const text = buf
+          .toString('utf8')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/&nbsp;/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+        if (text) return text.slice(0, MAX_SNIPPET_CHARS)
+      }
+    }
+  } catch {}
+  if (typeof msg?.text === 'string' && msg.text.trim()) {
+    return msg.text.replace(/\s+/g, ' ').trim().slice(0, MAX_SNIPPET_CHARS)
+  }
+  if (typeof msg?.snippet === 'string' && msg.snippet.trim()) {
+    return msg.snippet.replace(/\s+/g, ' ').trim().slice(0, MAX_SNIPPET_CHARS)
+  }
+  return String(fallbackSubject || '').replace(/\s+/g, ' ').trim().slice(0, MAX_SNIPPET_CHARS)
 }
 
 /** Maps one imapflow fetch result into the message shape used by the extension. */
 function toFetchedMessage(msg: any, account: any, folder: string): any {
   const env = msg.envelope || {}
-  const fromAddr = env.from?.[0] || { name: '', address: 'desconhecido@email.com' }
+  const fromAddr = env.from?.[0] || { name: '', address: clientLocaleText('unknownAddress') }
   const toAddrs = (env.to || []).map((t: any) => ({ name: t.name || '', address: t.address || '' }))
   const atts = extractAttachmentsFromBodyStructure(msg.bodyStructure)
   const labels = msg.labels ? Array.from(msg.labels) : []
+  const subject = env.subject || clientLocaleText('noSubject')
   let detectedCategory: string | undefined = undefined
   if (labels.length > 0) {
     const lowerLabels = labels.map((l: any) => String(l).toLowerCase())
@@ -1477,7 +1925,7 @@ function toFetchedMessage(msg: any, account: any, folder: string): any {
     inReplyTo: env.inReplyTo || undefined,
     accountId: account.id || account.email,
     folder,
-    subject: env.subject || '(Sem assunto)',
+    subject,
     from: { name: fromAddr.name || fromAddr.address, address: fromAddr.address },
     to: toAddrs,
     date: env.date ? new Date(env.date).toISOString() : new Date().toISOString(),
@@ -1487,7 +1935,7 @@ function toFetchedMessage(msg: any, account: any, folder: string): any {
     draft: msg.flags ? msg.flags.has('\\Draft') : false,
     labels,
     category: detectedCategory,
-    snippet: '',
+    snippet: extractSnippetFromFetchMessage(msg, subject),
     hasAttachments: atts.length > 0,
     attachments: atts
   }
@@ -1511,7 +1959,11 @@ async function listCategoryMessages(
   if (!client?.capabilities || typeof client.capabilities.has !== 'function') return null
   if (!client.capabilities.has('X-GM-EXT-1')) return null
   try {
-    const uids = await client.search({ gmraw: `category:${gmailCategory}` }, { uid: true })
+    const uids = await withTimeout(
+      Promise.resolve(client.search({ gmraw: `category:${gmailCategory}` }, { uid: true })),
+      CATEGORY_SEARCH_TIMEOUT_MS,
+      `Timeout ao listar categoria ${gmailCategory} no Gmail`
+    )
     if (!Array.isArray(uids) || uids.length === 0) return { messages: [], hasMore: false, total: 0 }
     uids.sort((a: number, b: number) => b - a)
     const targetUids = uids.slice(offset, offset + limit)
@@ -1519,7 +1971,15 @@ async function listCategoryMessages(
     const messages: any[] = []
     for await (const msg of client.fetch(
       targetUids.join(','),
-      { uid: true, envelope: true, flags: true, bodyStructure: true, size: true, labels: true },
+      {
+        uid: true,
+        envelope: true,
+        flags: true,
+        bodyStructure: true,
+        size: true,
+        labels: true,
+        bodyParts: [{ key: '1', start: 0, maxLength: 256 }]
+      },
       { uid: true }
     )) {
       const mapped = toFetchedMessage(msg, account, folder)
@@ -1550,22 +2010,30 @@ async function listGenericCategoryMessages(
   try {
     const uiCat = mapGmailCategoryToUi(category) || category
     let uids: number[] = []
+    const deadline = Date.now() + CATEGORY_LOOKUP_DEADLINE_MS
+    const boundedSearch = async (criteria: any): Promise<any[]> => {
+      if (Date.now() >= deadline) return []
+      const result = await withTimeout(
+        Promise.resolve(client.search(criteria, { uid: true })),
+        CATEGORY_SEARCH_TIMEOUT_MS,
+        'Timeout em busca de categoria'
+      ).catch(() => [])
+      return Array.isArray(result) ? result : []
+    }
 
     if (uiCat === 'promotions') {
       // 1. Marketing & newsletter emails always contain the RFC-standard List-Unsubscribe header
-      const promoUids = await client.search({ header: ['List-Unsubscribe', ''] }, { uid: true }).catch(() => [])
-      if (Array.isArray(promoUids) && promoUids.length > 0) {
+      const promoUids = await boundedSearch({ header: ['List-Unsubscribe', ''] })
+      if (promoUids.length > 0) {
         uids = promoUids.map(Number)
       }
     } else if (uiCat === 'social') {
-      // 2. Search social domains via IMAP
+      // 2. Search social domains via IMAP (bounded by per-search timeout/deadline)
       const socialDomains = ['linkedin.com', 'facebookmail.com', 'instagram.com', 'twitter.com', 'x.com', 'tiktok.com', 'pinterest.com', 'redditmail.com', 'discord.com']
       const collected = new Set<number>()
       for (const domain of socialDomains) {
-        const found = await client.search({ from: domain }, { uid: true }).catch(() => [])
-        if (Array.isArray(found)) {
-          for (const uid of found) collected.add(Number(uid))
-        }
+        const found = await boundedSearch({ from: domain })
+        for (const uid of found) collected.add(Number(uid))
       }
       uids = Array.from(collected)
     }
@@ -1577,7 +2045,15 @@ async function listGenericCategoryMessages(
       const messages: any[] = []
       for await (const msg of client.fetch(
         targetUids.join(','),
-        { uid: true, envelope: true, flags: true, bodyStructure: true, size: true, labels: true },
+        {
+          uid: true,
+          envelope: true,
+          flags: true,
+          bodyStructure: true,
+          size: true,
+          labels: true,
+          bodyParts: [{ key: '1', start: 0, maxLength: 256 }]
+        },
         { uid: true }
       )) {
         const mapped = toFetchedMessage(msg, account, folder)
@@ -1616,12 +2092,16 @@ async function fetchMessages(
   limit = 50,
   unreadOnly = false,
   offset = 0,
-  options: { categorize?: boolean; gmailCategory?: string | null } = {}
+  options: { categorize?: boolean; gmailCategory?: string | null; signal?: any } = {}
 ) {
   const deadline = Date.now() + IMAP_LIST_TIMEOUT_MS
   let lastError: any = null
 
   for (let attempt = 1; attempt <= FOLDER_READ_MAX_ATTEMPTS; attempt += 1) {
+    if (options.signal?.aborted) {
+      lastError = createAbortError()
+      break
+    }
     const remaining = deadline - Date.now()
     if (remaining <= 0) break
     if (attempt > 1 && remaining < FOLDER_READ_MIN_RETRY_BUDGET_MS) break
@@ -1635,6 +2115,7 @@ async function fetchMessages(
       // timeout.
       const result = await withTimeout(
         (async () => {
+          throwIfAborted(options.signal)
           const client = await getConnectedImapClient(account)
           // EXAMINE instead of SELECT: listing is read-only, so the folder is
           // not marked as selected for writing and no flags are touched.
@@ -1648,10 +2129,12 @@ async function fetchMessages(
           )
           lock = acquired.lock
           lockAcquiredAt = Date.now()
+          throwIfAborted(options.signal)
           return readMailboxPage(account, acquired.client, folder, limit, unreadOnly, offset, options)
         })(),
         remaining,
-        `Timeout (${IMAP_LIST_TIMEOUT_MS}ms) ao ler a pasta "${folder}" no IMAP`
+        `Timeout (${IMAP_LIST_TIMEOUT_MS}ms) ao ler a pasta "${folder}" no IMAP`,
+        options.signal
       )
       // Measure the read itself, not the time spent waiting behind another
       // operation on the shared socket: a long queue is not a slow server.
@@ -1671,6 +2154,7 @@ async function fetchMessages(
         releaseImapClient(account.id || account.email)
       }
       const canRetry =
+        !isAbortError(err) &&
         attempt < FOLDER_READ_MAX_ATTEMPTS &&
         isRetryableFolderReadError(err) &&
         deadline - Date.now() >= FOLDER_READ_MIN_RETRY_BUDGET_MS
@@ -1703,9 +2187,10 @@ async function readMailboxPage(
   limit: number,
   unreadOnly: boolean,
   offset: number,
-  options: { categorize?: boolean; gmailCategory?: string | null }
+  options: { categorize?: boolean; gmailCategory?: string | null; signal?: any }
 ) {
   const messages: any[] = []
+  throwIfAborted(options.signal)
 
   // Sincroniza com o servidor IMAP para garantir que client.mailbox.exists reflita mensagens recém-chegadas
   await client.noop().catch(() => {})
@@ -1734,9 +2219,18 @@ async function readMailboxPage(
     const hasMore = (offset + limit) < uids.length
     for await (const msg of client.fetch(
       targetUids.join(','),
-      { uid: true, envelope: true, flags: true, bodyStructure: true, size: true, labels: true },
+      {
+        uid: true,
+        envelope: true,
+        flags: true,
+        bodyStructure: true,
+        size: true,
+        labels: true,
+        bodyParts: [{ key: '1', start: 0, maxLength: 256 }]
+      },
       { uid: true }
     )) {
+      throwIfAborted(options.signal)
       messages.push(toFetchedMessage(msg, account, folder))
     }
     await applyGmailCategories(client, messages, Boolean(options.categorize))
@@ -1752,9 +2246,18 @@ async function readMailboxPage(
   const range = `${startSeq}:${endSeq}`
   for await (const msg of client.fetch(
     range,
-    { uid: true, envelope: true, flags: true, bodyStructure: true, size: true, labels: true },
+    {
+      uid: true,
+      envelope: true,
+      flags: true,
+      bodyStructure: true,
+      size: true,
+      labels: true,
+      bodyParts: [{ key: '1', start: 0, maxLength: 256 }]
+    },
     { uid: false }
   )) {
+    throwIfAborted(options.signal)
     messages.push(toFetchedMessage(msg, account, folder))
   }
   await applyGmailCategories(client, messages, Boolean(options.categorize))
@@ -1770,6 +2273,86 @@ async function readMailboxPage(
   return { messages, hasMore, total: count }
 }
 
+const THUMBNAIL_TIMEOUT_MS = 25000
+const SAVE_DIALOG_TIMEOUT_MS = 10 * 60 * 1000
+const OPEN_FILE_TIMEOUT_MS = 15000
+const MAX_CONCURRENT_THUMBNAIL_RENDERS = 2
+const MAX_WARM_THUMBNAIL_JOBS = 20
+
+function killProcessTree(child: any): void {
+  if (!child) return
+  const pid = child.pid
+  try {
+    if (process.platform === 'win32' && pid) {
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      })
+      killer.on('error', () => {
+        try { child.kill('SIGKILL') } catch {}
+      })
+      return
+    }
+    try { child.kill('SIGKILL') } catch {}
+  } catch {
+    try { child.kill('SIGKILL') } catch {}
+  }
+}
+
+/**
+ * Runs a child process with a hard timeout and best-effort process-tree kill
+ * (taskkill /T on Windows). Resolves with captured stdio and error details.
+ */
+function runProcessWithTimeout(
+  command: string,
+  args: string[],
+  options: { timeoutMs: number; windowsHide?: boolean } = { timeoutMs: 15000 }
+): Promise<{ ok: boolean; stdout: string; stderr: string; timedOut: boolean; error?: Error }> {
+  return new Promise((resolve) => {
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    let timedOut = false
+    let child: any
+    const finish = (error?: Error, code?: number | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      const ok = !error && !timedOut && code === 0
+      resolve({
+        ok,
+        stdout,
+        stderr,
+        timedOut,
+        error: error || (ok ? undefined : new Error(stderr.trim() || `Processo encerrado com código ${code}`))
+      })
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      timedOut = true
+      killProcessTree(child)
+      finish(new Error(`Timeout após ${options.timeoutMs}ms ao executar ${command}`))
+    }, options.timeoutMs)
+    try {
+      child = spawn(command, args, {
+        windowsHide: options.windowsHide !== false,
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
+    } catch (err: any) {
+      finish(err instanceof Error ? err : new Error(String(err)))
+      return
+    }
+    child.stdout?.on('data', (chunk: any) => {
+      stdout += chunk.toString()
+    })
+    child.stderr?.on('data', (chunk: any) => {
+      stderr += chunk.toString()
+    })
+    child.on('error', (err: any) => finish(err instanceof Error ? err : new Error(String(err))))
+    child.on('close', (code: number | null) => finish(undefined, code))
+  })
+}
+
 /**
  * Resolves a bundled PowerShell helper shipped with the extension.
  *
@@ -1777,11 +2360,13 @@ async function readMailboxPage(
  * excludes the root `scripts/` folder and ships the `.ps1` files under
  * `dist/scripts/` (copied by build.mjs), while in dev the worker runs from
  * the source tree where `scripts/` sits at the root. Try, for each base
- * directory, both layouts. `baseDirs` is injectable for tests.
+ * directory, both layouts. Candidates are restricted to the extension's own
+ * directory tree (never the arbitrary process CWD). `baseDirs` is injectable
+ * for tests.
  */
 function findRuntimeScript(
   scriptName: string,
-  baseDirs: string[] = [__dirname, path.join(__dirname, '..'), process.cwd()]
+  baseDirs: string[] = [__dirname, path.join(__dirname, '..')]
 ): string | null {
   const name = String(scriptName || '')
   // Helper names are internal constants; accept a single file name only.
@@ -1801,9 +2386,31 @@ function findRuntimeScript(
  * PDFs render through the WinRT PDF API and Office files through Word/Excel
  * COM automation (see scripts/render-*.ps1); on other platforms there is no
  * renderer, so this fails soft with `null` instead of spawning powershell.exe.
- * Concurrent requests for the same file share one render (single-flight).
+ * Concurrent requests for the same file share one render (single-flight), and
+ * a semaphore bounds how many PowerShell/Office processes run at once.
  */
 const documentThumbnailJobs = new Map<string, Promise<string | null>>()
+let activeThumbnailRenders = 0
+const thumbnailRenderWaiters: Array<() => void> = []
+
+async function acquireThumbnailSlot(): Promise<void> {
+  if (activeThumbnailRenders < MAX_CONCURRENT_THUMBNAIL_RENDERS) {
+    activeThumbnailRenders += 1
+    return
+  }
+  await new Promise<void>((resolve) => {
+    thumbnailRenderWaiters.push(() => {
+      activeThumbnailRenders += 1
+      resolve()
+    })
+  })
+}
+
+function releaseThumbnailSlot(): void {
+  activeThumbnailRenders = Math.max(0, activeThumbnailRenders - 1)
+  const next = thumbnailRenderWaiters.shift()
+  if (next) next()
+}
 
 async function generateDocumentThumbnail(docPath: string, width = DOCUMENT_THUMBNAIL_WIDTH): Promise<string | null> {
   if (process.platform !== 'win32') return null
@@ -1860,53 +2467,61 @@ async function renderDocumentThumbnail(docPath: string, width: number): Promise<
     return null
   }
 
-  return new Promise((resolve) => {
-    const args = isPdf
-      ? [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          scriptPath,
-          '-PdfPath',
-          docPath,
-          '-PngPath',
-          thumbPath,
-          '-Width',
-          String(width)
-        ]
-      : [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          scriptPath,
-          '-DocPath',
-          docPath,
-          '-OutPngPath',
-          thumbPath
-        ]
+  const args = isPdf
+    ? [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        scriptPath,
+        '-PdfPath',
+        docPath,
+        '-PngPath',
+        thumbPath,
+        '-Width',
+        String(width)
+      ]
+    : [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        scriptPath,
+        '-DocPath',
+        docPath,
+        '-OutPngPath',
+        thumbPath
+      ]
 
-    execFile('powershell.exe', args, { timeout: 25000 }, (err: any) => {
-      if (err) {
-        markThumbnailFailure(docPath, failMarkerPath, err)
-        return resolve(null)
-      }
-      try {
-        if (fs.existsSync(thumbPath)) {
-          const buf = fs.readFileSync(thumbPath)
-          if (buf.length > 0) {
-            try {
-              fs.unlinkSync(failMarkerPath)
-            } catch {}
-            return resolve(`data:image/png;base64,${buf.toString('base64')}`)
-          }
-        }
-      } catch {}
-      markThumbnailFailure(docPath, failMarkerPath, null)
-      resolve(null)
+  await acquireThumbnailSlot()
+  try {
+    const res = await runProcessWithTimeout('powershell.exe', args, {
+      timeoutMs: THUMBNAIL_TIMEOUT_MS,
+      windowsHide: true
     })
-  })
+    if (!res.ok) {
+      markThumbnailFailure(docPath, failMarkerPath, {
+        stderr: res.stderr,
+        message: res.error?.message
+      })
+      return null
+    }
+    try {
+      if (fs.existsSync(thumbPath)) {
+        const buf = fs.readFileSync(thumbPath)
+        if (buf.length > 0) {
+          try {
+            fs.unlinkSync(failMarkerPath)
+          } catch {}
+          return `data:image/png;base64,${buf.toString('base64')}`
+        }
+      }
+    } catch {}
+    markThumbnailFailure(docPath, failMarkerPath, null)
+    return null
+  } finally {
+    releaseThumbnailSlot()
+  }
 }
 
 /**
@@ -1928,8 +2543,6 @@ function markThumbnailFailure(docPath: string, markerPath: string, err: any): vo
   } catch {}
 }
 
-const generatePdfThumbnail = generateDocumentThumbnail
-
 /**
  * Renders a document thumbnail in the background. Generation spawns the PDF
  * renderer or Office through PowerShell, so it must never block returning the
@@ -1938,6 +2551,7 @@ const generatePdfThumbnail = generateDocumentThumbnail
  */
 function warmDocumentThumbnail(filePath: string): void {
   if (process.platform !== 'win32') return
+  if (documentThumbnailJobs.size >= MAX_WARM_THUMBNAIL_JOBS) return
   generateDocumentThumbnail(filePath, DOCUMENT_THUMBNAIL_WIDTH).catch(() => {})
 }
 
@@ -1951,22 +2565,92 @@ function sanitizeCachedMessage(cached: any): any {
   return cached
 }
 
-async function fetchFullMessage(account: any, uidOrMessageId: string | number, folder = 'INBOX') {
-  const targetUidNum = parseUidIdentifier(uidOrMessageId)
-
-  // 0ms Disk Cache: If message was parsed and cached before, return immediately without network overhead
-  if (targetUidNum !== null) {
-    const quickMetaFile = path.join(getMessageCacheDir(account, folder, targetUidNum), 'message_parsed.json')
-    if (fs.existsSync(quickMetaFile)) {
-      try {
-        const cachedJson = JSON.parse(fs.readFileSync(quickMetaFile, 'utf8'))
-        if (cachedJson && cachedJson.id) {
-          return sanitizeCachedMessage(cachedJson)
-        }
-      } catch {}
-    }
+function readValidatedCachedMessage(
+  cacheBaseDir: string,
+  account: any,
+  folder: string,
+  uid: string | number
+): any | null {
+  try {
+    const metaFile = path.join(cacheBaseDir, 'message_parsed.json')
+    if (!fs.existsSync(metaFile)) return null
+    const cachedJson = JSON.parse(fs.readFileSync(metaFile, 'utf8'))
+    return isCachedMessageFor(cachedJson, account, folder, uid) ? cachedJson : null
+  } catch {
+    return null
   }
+}
 
+/**
+ * Rebuilds the transient inline attachment payloads that are intentionally not
+ * persisted in message_parsed.json, honoring the same size caps as fresh reads.
+ */
+function hydrateCachedMessage(cached: any, cacheBaseDir: string): any {
+  const result = { ...cached }
+  if (Array.isArray(cached.attachments)) {
+    result.attachments = cached.attachments.map((att: any) => {
+      const next = { ...att }
+      let localPath = typeof att?.localPath === 'string' ? att.localPath : ''
+      // After a legacy directory migration the stored absolute localPath may
+      // still point at the old location; re-anchor to the same basename inside
+      // the validated cache directory.
+      if (localPath && !isPathInsideDirectory(localPath, cacheBaseDir)) {
+        const reanchored = path.join(cacheBaseDir, path.basename(localPath))
+        if (isPathInsideDirectory(reanchored, cacheBaseDir)) localPath = reanchored
+      } else if (localPath && !fs.existsSync(localPath)) {
+        const reanchored = path.join(cacheBaseDir, path.basename(localPath))
+        if (isPathInsideDirectory(reanchored, cacheBaseDir) && fs.existsSync(reanchored)) localPath = reanchored
+      }
+      if (localPath && isPathInsideDirectory(localPath, cacheBaseDir)) {
+        try {
+          const st = fs.statSync(localPath)
+          if (st.isFile()) {
+            next.localPath = localPath
+            const mime = String(next.contentType || '').toLowerCase()
+            const ext = path.extname(localPath).toLowerCase()
+            if (mime.startsWith('image/') && st.size > 0 && st.size <= MAX_INLINE_IMAGE_BYTES) {
+              const buf = fs.readFileSync(localPath)
+              next.previewDataUrl = `data:${next.contentType || 'image/png'};base64,${buf.toString('base64')}`
+            } else if ((ext === '.pdf' || mime.includes('pdf')) && st.size > 0 && st.size <= MAX_INLINE_PDF_BYTES) {
+              const buf = fs.readFileSync(localPath)
+              next.base64Data = buf.toString('base64')
+            }
+          }
+        } catch {}
+      }
+      return next
+    })
+  }
+  return sanitizeCachedMessage(result)
+}
+
+async function fetchMessageFlags(client: any, uid: number): Promise<{ read: boolean; starred: boolean }> {
+  let read = false
+  let starred = false
+  try {
+    const fetchFlagsPromise = (async () => {
+      for await (const msg of client.fetch(String(uid), { flags: true }, { uid: true })) {
+        if (msg.flags) {
+          read = msg.flags.has('\\Seen')
+          starred = msg.flags.has('\\Flagged')
+        }
+      }
+    })()
+    await withTimeout(fetchFlagsPromise, 10000, 'Timeout ao verificar flags da mensagem')
+  } catch {
+    // Best effort: keep the cached flags if the follow-up fetch fails.
+  }
+  return { read, starred }
+}
+
+async function fetchFullMessage(
+  account: any,
+  uidOrMessageId: string | number,
+  folder = 'INBOX',
+  options: { signal?: any } = {}
+) {
+  const signal = options?.signal
+  throwIfAborted(signal)
   let client: any
   try {
     client = await getConnectedImapClient(account)
@@ -1983,62 +2667,62 @@ async function fetchFullMessage(account: any, uidOrMessageId: string | number, f
     return null
   }
   try {
+    throwIfAborted(signal)
     const resolvedUid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
     if (resolvedUid === null) return null
 
-    const cacheBaseDir = getMessageCacheDir(account, folder, resolvedUid)
-    const metaFile = path.join(cacheBaseDir, 'message_parsed.json')
-    if (fs.existsSync(metaFile)) {
-      try {
-        const cachedJson = JSON.parse(fs.readFileSync(metaFile, 'utf8'))
-        if (cachedJson && cachedJson.id) {
-          return sanitizeCachedMessage(cachedJson)
-        }
-      } catch {}
+    const uidValidity = getClientUidValidity(client)
+    const cacheBaseDir = getMessageCacheDir(account, folder, resolvedUid, uidValidity)
+    migrateLegacyMessageCache(account, folder, resolvedUid, cacheBaseDir)
+    const cachedJson = readValidatedCachedMessage(cacheBaseDir, account, folder, resolvedUid)
+    if (cachedJson) {
+      // Flags are stored in the message metadata, so always refresh them from
+      // the locked mailbox before returning a cached body.
+      const flags = await fetchMessageFlags(client, resolvedUid)
+      cachedJson.read = flags.read
+      cachedJson.starred = flags.starred
+      return hydrateCachedMessage(cachedJson, cacheBaseDir)
     }
 
+    throwIfAborted(signal)
     const download: any = await withTimeout<any>(
       client.download(resolvedUid, undefined, { uid: true }),
       IMAP_OPERATION_TIMEOUT_MS,
-      `Timeout ao baixar mensagem UID ${resolvedUid} do servidor IMAP`
+      `Timeout ao baixar mensagem UID ${resolvedUid} do servidor IMAP`,
+      signal
     )
     if (!download || !download.content) return null
 
+    throwIfAborted(signal)
     const parsed: any = await withTimeout<any>(
       simpleParser(download.content),
       IMAP_OPERATION_TIMEOUT_MS,
-      `Timeout ao processar conteúdo da mensagem UID ${resolvedUid}`
+      `Timeout ao processar conteúdo da mensagem UID ${resolvedUid}`,
+      signal
     )
-    const fromAddr = parsed.from?.value?.[0] || { name: '', address: 'desconhecido' }
+    const fromAddr = parsed.from?.value?.[0] || { name: '', address: clientLocaleText('unknownSender') }
     const toAddrs = (parsed.to?.value || []).map((t: any) => ({ name: t.name || '', address: t.address || '' }))
     const ccAddrs = (parsed.cc?.value || []).map((c: any) => ({ name: c.name || '', address: c.address || '' }))
     const bccAddrs = (parsed.bcc?.value || []).map((b: any) => ({ name: b.name || '', address: b.address || '' }))
 
-    let isRead = false
-    let isStarred = false
-    const fetchFlagsPromise = (async () => {
-      for await (const msg of client.fetch(String(resolvedUid), { flags: true }, { uid: true })) {
-        if (msg.flags) {
-          isRead = msg.flags.has('\\Seen')
-          isStarred = msg.flags.has('\\Flagged')
-        }
-      }
-    })()
-    await withTimeout(fetchFlagsPromise, 10000, 'Timeout ao verificar flags da mensagem').catch(() => {})
+    const flags = await fetchMessageFlags(client, resolvedUid)
+    const isRead = flags.read
+    const isStarred = flags.starred
 
     try {
       if (!fs.existsSync(cacheBaseDir)) fs.mkdirSync(cacheBaseDir, { recursive: true })
     } catch {}
 
+    const usedAttachmentNames = new Set<string>(['message_parsed.json'])
     const attachments: any[] = []
     for (const att of (parsed.attachments || [])) {
       const filename = att.filename || 'anexo'
-      const cleanName = path.basename(filename)
+      const safeName = allocateAttachmentFileName(filename, usedAttachmentNames)
       let localPath: string | undefined
       let previewDataUrl: string | undefined
       let base64Data: string | undefined
 
-      const filePath = path.join(cacheBaseDir, cleanName)
+      const filePath = path.join(cacheBaseDir, safeName)
 
       if (att.content && Buffer.isBuffer(att.content)) {
         try {
@@ -2049,7 +2733,7 @@ async function fetchFullMessage(account: any, uidOrMessageId: string | number, f
         const mime = (att.contentType || '').toLowerCase()
         const ext = path.extname(filename).toLowerCase()
 
-        if (mime.startsWith('image/')) {
+        if (mime.startsWith('image/') && att.content.length <= MAX_INLINE_IMAGE_BYTES) {
           previewDataUrl = `data:${att.contentType};base64,${att.content.toString('base64')}`
         } else if (
           ext === '.pdf' ||
@@ -2091,7 +2775,7 @@ async function fetchFullMessage(account: any, uidOrMessageId: string | number, f
       messageId: parsed.messageId || String(resolvedUid),
       accountId: account.id || account.email,
       folder,
-      subject: parsed.subject || '(Sem assunto)',
+      subject: parsed.subject || clientLocaleText('noSubject'),
       from: { name: fromAddr.name || fromAddr.address, address: fromAddr.address },
       to: toAddrs,
       cc: ccAddrs,
@@ -2121,6 +2805,7 @@ async function fetchFullMessage(account: any, uidOrMessageId: string | number, f
     return resultEmail
   } catch (err: any) {
     releaseImapClient(account.id || account.email)
+    if (isAbortError(err)) throw createAbortError(err.message)
     throw new Error(formatImapError(err))
   } finally {
     if (lock && typeof lock.release === 'function') {
@@ -2137,8 +2822,9 @@ async function searchMessages(
   query: string,
   folder = 'INBOX',
   limit = 200,
-  options: { categorize?: boolean } = {}
+  options: { categorize?: boolean; signal?: any } = {}
 ) {
+  throwIfAborted(options.signal)
   let client: any
   try {
     client = await getConnectedImapClient(account)
@@ -2164,11 +2850,17 @@ async function searchMessages(
   try {
     const result = await withTimeout(
       (async () => {
+        throwIfAborted(options.signal)
         const q = query.trim()
         const searchCriteria: any = {
           or: [{ subject: q }, { from: q }, { to: q }, { body: q }]
         }
-        const uids = await client.search(searchCriteria, { uid: true })
+        const uids = await withTimeout(
+          Promise.resolve(client.search(searchCriteria, { uid: true })),
+          IMAP_OPERATION_TIMEOUT_MS,
+          `Timeout ao buscar na pasta "${folder}"`,
+          options.signal
+        )
         if (!uids || uids.length === 0) return { messages: [], total: 0 }
         totalMatches = uids.length
 
@@ -2177,21 +2869,30 @@ async function searchMessages(
 
         for await (const msg of client.fetch(
           targetUids.join(','),
-          { uid: true, envelope: true, flags: true, bodyStructure: true, labels: true },
+          {
+            uid: true,
+            envelope: true,
+            flags: true,
+            bodyStructure: true,
+            labels: true,
+            bodyParts: [{ key: '1', start: 0, maxLength: 256 }]
+          },
           { uid: true }
         )) {
+          throwIfAborted(options.signal)
           const env = msg.envelope || {}
           const fromAddr = env.from?.[0] || { name: '', address: '' }
           const toAddrs = (env.to || []).map((t: any) => ({ name: t.name || '', address: t.address || '' }))
           const atts = extractAttachmentsFromBodyStructure(msg.bodyStructure)
           const labels = msg.labels ? Array.from(msg.labels) : []
+          const subject = env.subject || clientLocaleText('noSubject')
           messages.push({
             id: String(msg.uid),
             uid: msg.uid,
             messageId: env.messageId || String(msg.uid),
             accountId: account.id || account.email,
             folder,
-            subject: env.subject || '(Sem assunto)',
+            subject,
             from: { name: fromAddr.name || fromAddr.address, address: fromAddr.address },
             to: toAddrs,
             date: env.date ? new Date(env.date).toISOString() : new Date().toISOString(),
@@ -2200,7 +2901,7 @@ async function searchMessages(
             starred: msg.flags ? msg.flags.has('\\Flagged') : false,
             draft: msg.flags ? msg.flags.has('\\Draft') : false,
             labels,
-            snippet: '',
+            snippet: extractSnippetFromFetchMessage(msg, subject),
             hasAttachments: atts.length > 0,
             attachments: atts
           })
@@ -2213,11 +2914,13 @@ async function searchMessages(
         return { messages, total: totalMatches }
       })(),
       IMAP_LIST_TIMEOUT_MS,
-      `Timeout (${IMAP_LIST_TIMEOUT_MS}ms) ao buscar na pasta "${folder}" no IMAP`
+      `Timeout (${IMAP_LIST_TIMEOUT_MS}ms) ao buscar na pasta "${folder}" no IMAP`,
+      options.signal
     )
     return result
   } catch (err: any) {
     releaseImapClient(account.id || account.email)
+    if (isAbortError(err)) throw createAbortError(err.message)
     throw new Error(formatImapError(err))
   } finally {
     if (lock && typeof lock.release === 'function') {
@@ -2231,12 +2934,17 @@ async function searchMessages(
 /**
  * Send an email via SMTP.
  */
-async function sendEmail(account: any, payload: any) {
+async function sendEmail(account: any, payload: any, options: { signal?: any } = {}) {
   const preparedAttachments = prepareOutgoingAttachments(payload?.attachments)
   if (!preparedAttachments.ok) {
     return { ok: false, error: preparedAttachments.error }
   }
+  const signal = options?.signal
+  if (signal?.aborted) {
+    return { ok: false, error: 'Operação cancelada.', errorCode: 'operation_aborted' }
+  }
   const transporter = createSmtpTransporter(account)
+  let sendStarted = false
   try {
     const fromAddress = account.name ? `"${account.name}" <${account.email}>` : account.email
     const mailOptions: any = {
@@ -2263,10 +2971,28 @@ async function sendEmail(account: any, payload: any) {
       mailOptions.attachments = preparedAttachments.items
     }
 
-    const info = await transporter.sendMail(mailOptions)
+    throwIfAborted(signal)
+    sendStarted = true
+    const info = await withTimeout(
+      Promise.resolve(transporter.sendMail(mailOptions)),
+      SMTP_SEND_TIMEOUT_MS,
+      `Timeout ao enviar e-mail após ${SMTP_SEND_TIMEOUT_MS}ms`,
+      signal
+    )
     return { ok: true, messageId: info.messageId }
   } catch (err: any) {
-    return { ok: false, error: err?.message || String(err) }
+    // Closing the transporter aborts the socket best-effort; the server may
+    // still have accepted the message, so expired side effects are reported
+    // as an unknown outcome instead of a false failure.
+    try { transporter.close?.() } catch {}
+    const aborted = isAbortError(err)
+    const timedOut = err?.code === 'ETIMEDOUT' || /timeout/i.test(String(err?.message || ''))
+    return {
+      ok: false,
+      error: err?.message || String(err),
+      ...(aborted ? { errorCode: 'operation_aborted' } : {}),
+      ...(sendStarted && (aborted || timedOut) ? { outcome: 'unknown' } : {})
+    }
   }
 }
 
@@ -2287,21 +3013,67 @@ function hasSaveDraftContent(payload: any): boolean {
   return text.length > 0
 }
 
+const DRAFTS_FOLDER_NAMES = new Set([
+  'drafts', 'draft', 'rascunhos', 'rascunho', 'borradores', 'brouillons', 'bozze', 'entwürfe', 'entwurfe'
+])
+const TRASH_FOLDER_NAMES = new Set([
+  'trash', 'lixeira', 'papelera', 'corbeille', 'cestino', 'bin', 'deleted items',
+  'itens excluídos', 'itens excluidos', 'elementos eliminados', 'éléments supprimés',
+  'gelöschte elemente', 'posta eliminata', 'papelera de reciclaje', 'deleted messages'
+])
+
+function foldFolderName(value: unknown): string {
+  return String(value || '').trim().toLowerCase()
+}
+
+function getFolderLeafNames(item: any): string[] {
+  const names: string[] = []
+  const pathLeaf = String(item?.path || '').split(/[\\/]/).pop() || ''
+  const name = String(item?.name || '')
+  if (pathLeaf) names.push(foldFolderName(pathLeaf))
+  if (name) names.push(foldFolderName(name))
+  return names
+}
+
+function folderMatchesExactNames(item: any, names: Set<string>): boolean {
+  return getFolderLeafNames(item).some((entry) => names.has(entry))
+}
+
+function hasFolderInList(list: any, folderPath: string): boolean {
+  if (!Array.isArray(list)) return false
+  const wanted = String(folderPath || '')
+  return list.some((m: any) => m && String(m.path || '') === wanted)
+}
+
 /**
  * Pure lookup: finds the drafts folder path inside an already-known folder
  * list (server LIST or cached folders) without any network roundtrip.
+ * Role/specialUse win; the name fallback is exact per leaf, never substring.
  */
 function findDraftsFolderInList(list: any): string | null {
   if (!Array.isArray(list)) return null
   const found = list.find((m: any) => {
     if (!m) return false
-    if ((m.role || '').toLowerCase() === 'drafts') return true
-    if (m.specialUse === '\\Drafts') return true
-    const pathLower = String(m.path || '').toLowerCase()
-    const nameLower = String(m.name || '').toLowerCase()
-    return pathLower.includes('draft') || pathLower.includes('rascunh') || nameLower.includes('draft') || nameLower.includes('rascunh')
+    if (foldFolderName(m.role) === 'drafts') return true
+    if (foldFolderName(m.specialUse) === '\\drafts') return true
+    return folderMatchesExactNames(m, DRAFTS_FOLDER_NAMES)
   })
   return found?.path || null
+}
+
+/**
+ * Finds the Trash folder by \Trash special-use first, then role, then exact
+ * localized names. Substring heuristics (e.g. a custom "Trash Archive" folder)
+ * must never redirect deleted mail to an unintended destination.
+ */
+function findTrashFolderInList(list: any): any | null {
+  if (!Array.isArray(list)) return null
+  const bySpecialUse = list.find((m: any) => m && foldFolderName(m.specialUse) === '\\trash')
+  if (bySpecialUse) return bySpecialUse
+  const byRole = list.find((m: any) => m && foldFolderName(m.role) === 'trash')
+  if (byRole) return byRole
+  const byName = list.find((m: any) => m && folderMatchesExactNames(m, TRASH_FOLDER_NAMES))
+  return byName || null
 }
 
 // Drafts folder path per account: resolving it requires a full folder scan,
@@ -2313,12 +3085,55 @@ function getDraftsFolderCacheKey(account: any): string {
   return String(account?.id || account?.email || 'default')
 }
 
-async function resolveDraftsFolder(account: any, hint?: string): Promise<{ path: string; knownExists: boolean }> {
-  if (hint && hint.trim()) return { path: hint.trim(), knownExists: false }
+async function resolveDraftsFolder(
+  account: any,
+  hint?: string
+): Promise<{ path: string; knownExists: boolean; explicitHint: boolean }> {
+  const trimmedHint = hint && String(hint).trim() ? String(hint).trim() : ''
+  if (trimmedHint) {
+    // Verify an explicit hint against known folders when possible instead of
+    // blindly trusting/creating it.
+    const cacheKey = getDraftsFolderCacheKey(account)
+    const cached = draftsFolderCache.get(cacheKey)
+    if (cached && cached.path === trimmedHint && Date.now() - cached.timestamp < DRAFTS_FOLDER_CACHE_TTL_MS) {
+      return { path: trimmedHint, knownExists: true, explicitHint: true }
+    }
+    try {
+      const prefix = `${account.id || account.email}:`
+      for (const [key, entry] of Array.from(mailboxesCache.entries())) {
+        if (!key.startsWith(prefix)) continue
+        if (Date.now() - entry.timestamp >= MAILBOXES_CACHE_TTL_MS) continue
+        if (hasFolderInList(entry.folders, trimmedHint)) {
+          draftsFolderCache.set(cacheKey, { path: trimmedHint, timestamp: Date.now() })
+          return { path: trimmedHint, knownExists: true, explicitHint: true }
+        }
+      }
+    } catch {}
+    try {
+      const folders = await listMailboxes(account)
+      if (hasFolderInList(folders, trimmedHint)) {
+        draftsFolderCache.set(cacheKey, { path: trimmedHint, timestamp: Date.now() })
+        return { path: trimmedHint, knownExists: true, explicitHint: true }
+      }
+    } catch {}
+    try {
+      const client = await getConnectedImapClient(account)
+      const list = await withTimeout(
+        Promise.resolve(client.list()),
+        IMAP_OPERATION_TIMEOUT_MS,
+        'Timeout ao validar pasta de rascunhos'
+      )
+      if (hasFolderInList(list, trimmedHint)) {
+        draftsFolderCache.set(cacheKey, { path: trimmedHint, timestamp: Date.now() })
+        return { path: trimmedHint, knownExists: true, explicitHint: true }
+      }
+    } catch {}
+    return { path: trimmedHint, knownExists: false, explicitHint: true }
+  }
   const cacheKey = getDraftsFolderCacheKey(account)
   const cached = draftsFolderCache.get(cacheKey)
   if (cached && Date.now() - cached.timestamp < DRAFTS_FOLDER_CACHE_TTL_MS) {
-    return { path: cached.path, knownExists: true }
+    return { path: cached.path, knownExists: true, explicitHint: false }
   }
   try {
     const prefix = `${account.id || account.email}:`
@@ -2328,7 +3143,7 @@ async function resolveDraftsFolder(account: any, hint?: string): Promise<{ path:
       const found = findDraftsFolderInList(entry.folders)
       if (found) {
         draftsFolderCache.set(cacheKey, { path: found, timestamp: Date.now() })
-        return { path: found, knownExists: true }
+        return { path: found, knownExists: true, explicitHint: false }
       }
     }
   } catch {}
@@ -2337,19 +3152,23 @@ async function resolveDraftsFolder(account: any, hint?: string): Promise<{ path:
     const found = findDraftsFolderInList(folders)
     if (found) {
       draftsFolderCache.set(cacheKey, { path: found, timestamp: Date.now() })
-      return { path: found, knownExists: true }
+      return { path: found, knownExists: true, explicitHint: false }
     }
   } catch {}
   try {
     const client = await getConnectedImapClient(account)
-    const list = await client.list()
+    const list = await withTimeout(
+      Promise.resolve(client.list()),
+      IMAP_OPERATION_TIMEOUT_MS,
+      'Timeout ao resolver pasta de rascunhos'
+    )
     const found = findDraftsFolderInList(list)
     if (found) {
       draftsFolderCache.set(cacheKey, { path: found, timestamp: Date.now() })
-      return { path: found, knownExists: true }
+      return { path: found, knownExists: true, explicitHint: false }
     }
   } catch {}
-  return { path: 'Drafts', knownExists: false }
+  return { path: 'Drafts', knownExists: false, explicitHint: false }
 }
 
 /**
@@ -2357,7 +3176,8 @@ async function resolveDraftsFolder(account: any, hint?: string): Promise<{ path:
  * When replaceUid + replaceFolder are provided, the previous draft is removed
  * after a successful append so reopening never duplicates drafts.
  */
-async function saveDraft(account: any, payload: any) {
+async function saveDraft(account: any, payload: any, options: { signal?: any } = {}) {
+  const signal = options?.signal
   if (!hasSaveDraftContent(payload)) {
     return { ok: false, error: 'Empty draft' }
   }
@@ -2365,12 +3185,21 @@ async function saveDraft(account: any, payload: any) {
   if (!preparedAttachments.ok) {
     return { ok: false, error: preparedAttachments.error }
   }
-  const resolved = await resolveDraftsFolder(account, payload?.draftFolder)
-  const draftsFolder = resolved.path
-  if (!resolved.knownExists) {
-    await ensureMailboxExists(account, draftsFolder)
+  if (signal?.aborted) {
+    return { ok: false, error: 'Operação cancelada.', errorCode: 'operation_aborted' }
   }
+  let appendStarted = false
   try {
+    const resolved = await resolveDraftsFolder(account, payload?.draftFolder)
+    const draftsFolder = resolved.path
+    if (!resolved.knownExists) {
+      // Standard fallback "Drafts" or an explicitly requested draftFolder are
+      // the only cases allowed to create a folder.
+      if (!resolved.explicitHint && draftsFolder !== 'Drafts') {
+        return { ok: false, error: `Pasta de rascunhos "${draftsFolder}" não encontrada.` }
+      }
+      await ensureMailboxExists(account, draftsFolder)
+    }
     const fromAddress = account.name ? `"${account.name}" <${account.email}>` : account.email
     const draftTransporter = nodemailer.createTransport({
       streamTransport: true,
@@ -2380,7 +3209,7 @@ async function saveDraft(account: any, payload: any) {
     const draftOptions: any = {
       from: fromAddress,
       to: payload.to && String(payload.to).trim() ? payload.to : account.email,
-      subject: payload.subject && String(payload.subject).trim() ? payload.subject : '(Sem assunto)',
+      subject: payload.subject && String(payload.subject).trim() ? payload.subject : clientLocaleText('noSubject'),
       cc: payload.cc || undefined,
       bcc: payload.bcc || undefined,
       date: new Date()
@@ -2398,11 +3227,19 @@ async function saveDraft(account: any, payload: any) {
     if (preparedAttachments.items && preparedAttachments.items.length > 0) {
       draftOptions.attachments = preparedAttachments.items
     }
+    throwIfAborted(signal)
     const raw = await draftTransporter.sendMail(draftOptions)
     const rawContent = (raw as any)?.message
     const content = Buffer.isBuffer(rawContent) ? rawContent : Buffer.from(String(rawContent || ''), 'utf-8')
     const client = await getConnectedImapClient(account)
-    const appendResult: any = await client.append(draftsFolder, content, ['\\Draft'], new Date())
+    throwIfAborted(signal)
+    appendStarted = true
+    const appendResult: any = await withTimeout(
+      Promise.resolve(client.append(draftsFolder, content, ['\\Draft'], new Date())),
+      IMAP_OPERATION_TIMEOUT_MS,
+      `Timeout ao salvar rascunho em "${draftsFolder}"`,
+      signal
+    )
     try {
       draftsFolderCache.set(getDraftsFolderCacheKey(account), { path: draftsFolder, timestamp: Date.now() })
       const prefix = `${account.id || account.email}:`
@@ -2414,18 +3251,32 @@ async function saveDraft(account: any, payload: any) {
     const replaceFolder = payload?.replaceFolder || payload?.draftFolder
     if (!isNaN(replaceUid) && replaceUid > 0 && replaceFolder) {
       try {
-        const replaceClient = await getConnectedImapClient(account)
-        const lock = await replaceClient.getMailboxLock(replaceFolder)
-        try {
-          await replaceClient.messageDelete(replaceUid, { uid: true })
-          invalidateMessageCache(account, replaceFolder, replaceUid)
-        } finally {
-          lock.release()
-        }
+        await withMailboxLock(
+          account,
+          replaceFolder,
+          async (replaceClient) => {
+            await withTimeout(
+              Promise.resolve(replaceClient.messageDelete(replaceUid, { uid: true })),
+              IMAP_OPERATION_TIMEOUT_MS,
+              `Timeout ao remover rascunho anterior UID ${replaceUid}`,
+              signal
+            )
+            invalidateMessageCache(account, replaceFolder, replaceUid, getClientUidValidity(replaceClient))
+          },
+          { signal }
+        )
       } catch {}
     }
     return { ok: true, draftsFolder, uid: appendResult?.uid ?? null }
   } catch (err: any) {
+    if (isAbortError(err) || appendStarted) {
+      return {
+        ok: false,
+        error: err?.message || String(err),
+        ...(appendStarted ? { outcome: 'unknown' } : {}),
+        errorCode: isAbortError(err) ? 'operation_aborted' : undefined
+      }
+    }
     return { ok: false, error: err?.message || String(err) }
   }
 }
@@ -2433,112 +3284,148 @@ async function saveDraft(account: any, payload: any) {
 /**
  * Mark a message as read or unread.
  */
-async function setMessageReadStatus(account: any, uidOrMessageId: string | number, read: boolean, folder = 'INBOX') {
-  let client: any
+async function setMessageReadStatus(
+  account: any,
+  uidOrMessageId: string | number,
+  read: boolean,
+  folder = 'INBOX',
+  options: { signal?: any } = {}
+): Promise<boolean> {
   try {
-    client = await getConnectedImapClient(account)
+    return await withMailboxLock(
+      account,
+      folder,
+      async (client) => {
+        const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
+        if (uid === null) return false
+        throwIfAborted(options.signal)
+        const operation = read
+          ? client.messageFlagsAdd(uid, ['\\Seen'], { uid: true })
+          : client.messageFlagsRemove(uid, ['\\Seen'], { uid: true })
+        await withTimeout(
+          Promise.resolve(operation),
+          IMAP_OPERATION_TIMEOUT_MS,
+          `Timeout ao atualizar status da mensagem UID ${uid}`,
+          options.signal
+        )
+        return true
+      },
+      { signal: options.signal }
+    )
   } catch (err: any) {
     releaseImapClient(account.id || account.email)
     throw new Error(formatImapError(err))
-  }
-  let lock: any = null
-  try {
-    lock = await client.getMailboxLock(folder)
-    const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
-    if (uid === null) return false
-    if (read) {
-      await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true })
-    } else {
-      await client.messageFlagsRemove(uid, ['\\Seen'], { uid: true })
-    }
-    return true
-  } catch (err: any) {
-    releaseImapClient(account.id || account.email)
-    throw new Error(formatImapError(err))
-  } finally {
-    if (lock && typeof lock.release === 'function') {
-      try { lock.release() } catch {}
-    }
   }
 }
 
 /**
  * Toggle starred flag on a message.
  */
-async function setMessageStarredStatus(account: any, uidOrMessageId: string | number, starred: boolean, folder = 'INBOX') {
-  let client: any
+async function setMessageStarredStatus(
+  account: any,
+  uidOrMessageId: string | number,
+  starred: boolean,
+  folder = 'INBOX',
+  options: { signal?: any } = {}
+): Promise<boolean> {
   try {
-    client = await getConnectedImapClient(account)
+    return await withMailboxLock(
+      account,
+      folder,
+      async (client) => {
+        const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
+        if (uid === null) return false
+        throwIfAborted(options.signal)
+        const operation = starred
+          ? client.messageFlagsAdd(uid, ['\\Flagged'], { uid: true })
+          : client.messageFlagsRemove(uid, ['\\Flagged'], { uid: true })
+        await withTimeout(
+          Promise.resolve(operation),
+          IMAP_OPERATION_TIMEOUT_MS,
+          `Timeout ao atualizar favorito da mensagem UID ${uid}`,
+          options.signal
+        )
+        return true
+      },
+      { signal: options.signal }
+    )
   } catch (err: any) {
     releaseImapClient(account.id || account.email)
     throw new Error(formatImapError(err))
-  }
-  let lock: any = null
-  try {
-    lock = await client.getMailboxLock(folder)
-    const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
-    if (uid === null) return false
-    if (starred) {
-      await client.messageFlagsAdd(uid, ['\\Flagged'], { uid: true })
-    } else {
-      await client.messageFlagsRemove(uid, ['\\Flagged'], { uid: true })
-    }
-    return true
-  } catch (err: any) {
-    releaseImapClient(account.id || account.email)
-    throw new Error(formatImapError(err))
-  } finally {
-    if (lock && typeof lock.release === 'function') {
-      try { lock.release() } catch {}
-    }
   }
 }
 
 /**
  * Delete a message.
  */
-async function deleteMessage(account: any, uidOrMessageId: string | number, folder = 'INBOX') {
-  let client: any
+async function deleteMessage(
+  account: any,
+  uidOrMessageId: string | number,
+  folder = 'INBOX',
+  options: { signal?: any } = {}
+): Promise<boolean> {
   try {
-    client = await getConnectedImapClient(account)
+    let folderList: any[] = []
+    try {
+      const client = await getConnectedImapClient(account)
+      const list = await withTimeout(
+        Promise.resolve(client.list()),
+        IMAP_OPERATION_TIMEOUT_MS,
+        'Timeout ao listar pastas para decidir a lixeira',
+        options.signal
+      )
+      if (Array.isArray(list)) folderList = list
+    } catch (err: any) {
+      if (isAbortError(err)) throw err
+      // Folder listing is best effort; without it, fall back to messageDelete.
+    }
+    const trashBox = findTrashFolderInList(folderList)
+    return await withMailboxLock(
+      account,
+      folder,
+      async (client) => {
+        const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
+        if (uid === null) return false
+        throwIfAborted(options.signal)
+        if (trashBox && trashBox.path !== folder) {
+          await withTimeout(
+            Promise.resolve(client.messageMove(uid, trashBox.path, { uid: true })),
+            IMAP_OPERATION_TIMEOUT_MS,
+            `Timeout ao mover mensagem UID ${uid} para a lixeira`,
+            options.signal
+          )
+        } else {
+          await withTimeout(
+            Promise.resolve(client.messageDelete(uid, { uid: true })),
+            IMAP_OPERATION_TIMEOUT_MS,
+            `Timeout ao excluir mensagem UID ${uid}`,
+            options.signal
+          )
+        }
+        invalidateMessageCache(account, folder, uid, getClientUidValidity(client))
+        return true
+      },
+      { signal: options.signal }
+    )
   } catch (err: any) {
     releaseImapClient(account.id || account.email)
     throw new Error(formatImapError(err))
-  }
-  let lock: any = null
-  try {
-    lock = await client.getMailboxLock(folder)
-    const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
-    if (uid === null) return false
-    const list = await client.list()
-    const trashBox = list.find((m: any) => m.specialUse === '\\Trash' || m.path.toLowerCase().includes('trash') || m.path.toLowerCase().includes('lixeir'))
-
-    if (trashBox && trashBox.path !== folder) {
-      await client.messageMove(uid, trashBox.path, { uid: true })
-    } else {
-      await client.messageDelete(uid, { uid: true })
-    }
-    invalidateMessageCache(account, folder, uid)
-    return true
-  } catch (err: any) {
-    releaseImapClient(account.id || account.email)
-    throw new Error(formatImapError(err))
-  } finally {
-    if (lock && typeof lock.release === 'function') {
-      try { lock.release() } catch {}
-    }
   }
 }
 
 /**
- * Move message between mailboxes. Creates the destination mailbox on demand
- * so standard folders like Archive always accept moves.
+ * Creates a destination mailbox only when the caller explicitly allows it
+ * (e.g. a user-requested draft folder).
  */
 async function ensureMailboxExists(account: any, folderPath: string): Promise<void> {
   if (!folderPath) return
   try {
     const client = await getConnectedImapClient(account)
-    await client.mailboxCreate(folderPath)
+    await withTimeout(
+      Promise.resolve(client.mailboxCreate(folderPath)),
+      IMAP_OPERATION_TIMEOUT_MS,
+      `Timeout ao criar pasta "${folderPath}"`
+    )
   } catch {}
   try {
     const prefix = `${account.id || account.email}:`
@@ -2548,65 +3435,77 @@ async function ensureMailboxExists(account: any, folderPath: string): Promise<vo
   } catch {}
 }
 
-async function moveMessage(account: any, uidOrMessageId: string | number, fromFolder: string, toFolder: string) {
-  let client: any
-  try {
-    client = await getConnectedImapClient(account)
-  } catch (err: any) {
-    releaseImapClient(account.id || account.email)
-    throw new Error(formatImapError(err))
+async function moveMessage(
+  account: any,
+  uidOrMessageId: string | number,
+  fromFolder: string,
+  toFolder: string,
+  options: { allowCreate?: boolean; signal?: any } = {}
+): Promise<boolean> {
+  if (!toFolder || !String(toFolder).trim()) {
+    throw new Error('Pasta de destino não informada.')
   }
-  let resolvedUid: number | null = null
-  let lock: any = null
   try {
-    lock = await client.getMailboxLock(fromFolder)
-    resolvedUid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
-    if (resolvedUid === null) return false
+    throwIfAborted(options.signal)
+    let folderList: any[] = []
     try {
-      await client.messageMove(resolvedUid, toFolder, { uid: true })
-      invalidateMessageCache(account, fromFolder, resolvedUid)
-      return true
-    } catch (moveErr: any) {
-      const message = String(moveErr?.message || moveErr || '').toLowerCase()
-      const missingDest =
-        message.includes('mailbox') ||
-        message.includes('folder') ||
-        message.includes('not found') ||
-        message.includes('no such') ||
-        (moveErr?.code || '').toString().toLowerCase().includes('nonexistent')
-      if (!missingDest) throw moveErr
+      const client = await getConnectedImapClient(account)
+      const list = await withTimeout(
+        Promise.resolve(client.list()),
+        IMAP_OPERATION_TIMEOUT_MS,
+        'Timeout ao validar pasta de destino',
+        options.signal
+      )
+      if (Array.isArray(list)) folderList = list
+    } catch (err: any) {
+      if (isAbortError(err)) throw err
+      throw new Error('Não foi possível validar a pasta de destino no servidor IMAP.')
     }
+    if (!hasFolderInList(folderList, toFolder)) {
+      if (!options.allowCreate) {
+        const missingErr = new Error(`Pasta de destino "${toFolder}" não encontrada.`) as Error & {
+          mailboxMissing?: boolean
+          folder?: string
+        }
+        missingErr.mailboxMissing = true
+        missingErr.folder = toFolder
+        throw missingErr
+      }
+      await ensureMailboxExists(account, toFolder)
+    }
+    return await withMailboxLock(
+      account,
+      fromFolder,
+      async (client) => {
+        const uid = await resolveUidInMailbox(client, uidOrMessageId, 'mensagem')
+        if (uid === null) return false
+        throwIfAborted(options.signal)
+        await withTimeout(
+          Promise.resolve(client.messageMove(uid, toFolder, { uid: true })),
+          IMAP_OPERATION_TIMEOUT_MS,
+          `Timeout ao mover mensagem UID ${uid} para "${toFolder}"`,
+          options.signal
+        )
+        invalidateMessageCache(account, fromFolder, uid, getClientUidValidity(client))
+        return true
+      },
+      { signal: options.signal }
+    )
   } catch (err: any) {
+    if (err?.mailboxMissing) throw err
     releaseImapClient(account.id || account.email)
-    throw new Error(formatImapError(err))
-  } finally {
-    if (lock && typeof lock.release === 'function') {
-      try { lock.release() } catch {}
+    const wrapped = new Error(formatImapError(err)) as Error & { code?: string; name?: string }
+    if (isAbortError(err)) {
+      wrapped.name = 'AbortError'
+      wrapped.code = 'ABORT_ERR'
     }
-  }
-  await ensureMailboxExists(account, toFolder)
-  const retryClient = await getConnectedImapClient(account)
-  let retryLock: any = null
-  try {
-    retryLock = await retryClient.getMailboxLock(fromFolder)
-    const uid = resolvedUid ?? (await resolveUidInMailbox(retryClient, uidOrMessageId, 'mensagem'))
-    if (uid === null) return false
-    await retryClient.messageMove(uid, toFolder, { uid: true })
-    invalidateMessageCache(account, fromFolder, uid)
-    return true
-  } catch (err: any) {
-    releaseImapClient(account.id || account.email)
-    throw new Error(formatImapError(err))
-  } finally {
-    if (retryLock && typeof retryLock.release === 'function') {
-      try { retryLock.release() } catch {}
-    }
+    throw wrapped
   }
 }
 
 /**
  * Downloads a specific attachment from an email and saves it to a persistent temp folder.
- * If already downloaded, returns the cached file path immediately (0ms).
+ * If already downloaded, returns the cached file path.
  */
 async function downloadAttachmentToFile(
   account: any,
@@ -2614,28 +3513,6 @@ async function downloadAttachmentToFile(
   folder = 'INBOX',
   filename?: string
 ): Promise<string | null> {
-  const numericUid = parseUidIdentifier(uidOrMessageId)
-  const immediateCacheDir = numericUid !== null ? getMessageCacheDir(account, folder, numericUid) : null
-
-  if (immediateCacheDir) {
-    try {
-      if (!fs.existsSync(immediateCacheDir)) fs.mkdirSync(immediateCacheDir, { recursive: true })
-    } catch {}
-    // Check if file is already cached
-    if (filename) {
-      const cleanName = path.basename(filename)
-      if (cleanName && cleanName !== 'message_parsed.json') {
-        const cachedFile = path.join(immediateCacheDir, cleanName)
-        if (fs.existsSync(cachedFile)) {
-          try {
-            const st = fs.statSync(cachedFile)
-            if (st.isFile() && st.size > 0) return cachedFile
-          } catch {}
-        }
-      }
-    }
-  }
-
   let client: any
   try {
     client = await getConnectedImapClient(account)
@@ -2651,14 +3528,16 @@ async function downloadAttachmentToFile(
     const resolvedUid = await resolveUidInMailbox(client, uidOrMessageId, 'anexo')
     if (resolvedUid === null) return null
 
-    const cacheBaseDir = getMessageCacheDir(account, folder, resolvedUid)
+    const uidValidity = getClientUidValidity(client)
+    const cacheBaseDir = getMessageCacheDir(account, folder, resolvedUid, uidValidity)
+    migrateLegacyMessageCache(account, folder, resolvedUid, cacheBaseDir)
     try {
       if (!fs.existsSync(cacheBaseDir)) fs.mkdirSync(cacheBaseDir, { recursive: true })
     } catch {}
     if (filename) {
-      const cleanName = path.basename(filename)
-      if (cleanName && cleanName !== 'message_parsed.json') {
-        const cachedFile = path.join(cacheBaseDir, cleanName)
+      const safeName = sanitizeAttachmentFileName(filename)
+      if (safeName && safeName.toLowerCase() !== 'message_parsed.json') {
+        const cachedFile = path.join(cacheBaseDir, safeName)
         if (fs.existsSync(cachedFile)) {
           try {
             const st = fs.statSync(cachedFile)
@@ -2686,12 +3565,17 @@ async function downloadAttachmentToFile(
     // is missing: opening the wrong file could expose or execute something else.
     if (!selected) return null
 
+    const usedAttachmentNames = new Set<string>(['message_parsed.json'])
+    let selectedPath: string | null = null
     for (const att of parsedAttachments) {
       const attName = att.filename || 'anexo'
-      const cleanAttName = path.basename(attName) || 'anexo'
+      const cleanAttName = allocateAttachmentFileName(attName, usedAttachmentNames)
       const savePath = path.join(cacheBaseDir, cleanAttName)
       if (att.content && Buffer.isBuffer(att.content)) {
         fs.writeFileSync(savePath, att.content)
+      }
+      if (att === selected && fs.existsSync(savePath)) {
+        selectedPath = savePath
       }
 
       const ext = path.extname(cleanAttName).toLowerCase()
@@ -2700,9 +3584,7 @@ async function downloadAttachmentToFile(
       }
     }
 
-    const selectedName = path.basename(selected.filename || 'anexo') || 'anexo'
-    const selectedPath = path.join(cacheBaseDir, selectedName)
-    return fs.existsSync(selectedPath) ? selectedPath : null
+    return selectedPath
   } catch (err: any) {
     releaseImapClient(account.id || account.email)
     return null
@@ -2717,106 +3599,111 @@ async function downloadAttachmentToFile(
  * Opens a local document file using the operating system's default viewer/application
  * (e.g. Word for .docx, Excel for .xlsx, Acrobat/browser for .pdf).
  */
-function openFileWithDefaultApp(filePath: string): Promise<{ ok: boolean; path?: string; error?: string }> {
-  return new Promise((resolve) => {
-    const normalized = path.resolve(String(filePath).trim())
-    if (isBlockedAttachmentExtension(normalized)) {
-      return resolve({
-        ok: false,
-        error: 'Por segurança, anexos executáveis ou scripts não podem ser abertos automaticamente.'
-      })
+async function openFileWithDefaultApp(
+  filePath: string
+): Promise<{ ok: boolean; path?: string; error?: string }> {
+  const normalized = path.resolve(String(filePath).trim())
+  if (isBlockedAttachmentExtension(normalized)) {
+    return {
+      ok: false,
+      error: 'Por segurança, anexos executáveis ou scripts não podem ser abertos automaticamente.'
     }
-    if (!fs.existsSync(normalized)) {
-      return resolve({ ok: false, error: 'Arquivo não encontrado no disco local.' })
-    }
+  }
+  if (!fs.existsSync(normalized)) {
+    return { ok: false, error: 'Arquivo não encontrado no disco local.' }
+  }
 
-    const done = (err: any) => {
-      // explorer.exe exits with a non-zero code after handing the file to its
-      // associated app, so on Windows the exit code is not a failure signal.
-      if (err && process.platform !== 'win32') {
-        console.error('[momai-emails] Erro ao abrir arquivo no sistema:', err)
-        return resolve({ ok: false, error: err?.message || String(err) })
-      }
-      return resolve({ ok: true, path: normalized })
-    }
-
-    // execFile (no shell) with an argument array: a file name can never be
-    // interpreted as part of a command, unlike the previous string command.
-    if (process.platform === 'win32') {
-      execFile('explorer.exe', [normalized], done)
-    } else if (process.platform === 'darwin') {
-      execFile('open', ['--', normalized], done)
-    } else {
-      execFile('xdg-open', [normalized], done)
-    }
+  // spawn (no shell) with an argument array: a file name can never be
+  // interpreted as part of a command, unlike the previous string command.
+  const command = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open'
+  const args = process.platform === 'win32' ? [normalized] : process.platform === 'darwin' ? ['--', normalized] : [normalized]
+  const res = await runProcessWithTimeout(command, args, {
+    timeoutMs: OPEN_FILE_TIMEOUT_MS,
+    windowsHide: true
   })
+  if (res.timedOut) {
+    return { ok: false, error: res.error?.message || 'Timeout ao abrir arquivo no sistema.' }
+  }
+  // explorer.exe exits with a non-zero code after handing the file to its
+  // associated app, so on Windows the exit code is not a failure signal.
+  if (!res.ok && process.platform !== 'win32') {
+    console.error('[momai-emails] Erro ao abrir arquivo no sistema:', res.error)
+    return { ok: false, error: res.error?.message || String(res.error) }
+  }
+  return { ok: true, path: normalized }
 }
 
 /**
  * Prompts the user with a native Windows SaveFileDialog (via PowerShell) to choose
  * where to save the attachment file. If confirmed, copies the file to the chosen path.
  */
-function saveAttachmentWithDialog(sourceFilePath: string, suggestedName?: string): Promise<{ ok: boolean; savedPath?: string; cancelled?: boolean; error?: string }> {
-  return new Promise((resolve) => {
-    const normalized = path.resolve(String(sourceFilePath).trim())
-    if (!fs.existsSync(normalized)) {
-      return resolve({ ok: false, error: 'Arquivo fonte não encontrado no disco local.' })
-    }
+async function saveAttachmentWithDialog(
+  sourceFilePath: string,
+  suggestedName?: string
+): Promise<{ ok: boolean; savedPath?: string; cancelled?: boolean; error?: string }> {
+  const normalized = path.resolve(String(sourceFilePath).trim())
+  if (!fs.existsSync(normalized)) {
+    return { ok: false, error: 'Arquivo fonte não encontrado no disco local.' }
+  }
 
-    const scriptPath = findRuntimeScript('save-attachment-dialog.ps1')
-    const fileName = suggestedName ? path.basename(suggestedName) : path.basename(normalized)
+  const scriptPath = findRuntimeScript('save-attachment-dialog.ps1')
+  const fileName = suggestedName ? path.basename(suggestedName) : path.basename(normalized)
 
-    if (process.platform === 'win32' && scriptPath) {
-      const args = [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        scriptPath,
-        '-SourcePath',
-        normalized,
-        '-InitialFileName',
-        fileName
-      ]
+  if (process.platform === 'win32' && scriptPath) {
+    const args = [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      scriptPath,
+      '-SourcePath',
+      normalized,
+      '-InitialFileName',
+      fileName
+    ]
 
-      execFile('powershell.exe', args, { windowsHide: true }, (err: any, stdout: string, stderr: string) => {
-        if (err) {
-          console.error('[momai-emails] Erro no diálogo de salvar anexo:', err, stderr)
-          return resolve({ ok: false, error: stderr || err?.message || 'Falha ao abrir diálogo de salvamento.' })
-        }
-
-        const out = String(stdout).trim()
-        if (out.startsWith('SAVED:')) {
-          const destPath = out.slice('SAVED:'.length).trim()
-          return resolve({ ok: true, savedPath: destPath })
-        } else if (out.includes('CANCELLED')) {
-          return resolve({ ok: true, cancelled: true })
-        }
-
-        return resolve({ ok: false, error: out || 'Operação cancelada ou sem resposta.' })
-      })
-    } else {
-      // Fallback non-Windows or if script missing: copy to user's Downloads directory
-      try {
-        const downloadsDir = path.join(os.homedir(), 'Downloads')
-        if (!fs.existsSync(downloadsDir)) {
-          fs.mkdirSync(downloadsDir, { recursive: true })
-        }
-        let targetPath = path.join(downloadsDir, fileName)
-        let counter = 1
-        const ext = path.extname(fileName)
-        const nameWithoutExt = path.basename(fileName, ext)
-        while (fs.existsSync(targetPath)) {
-          targetPath = path.join(downloadsDir, `${nameWithoutExt} (${counter})${ext}`)
-          counter++
-        }
-        fs.copyFileSync(normalized, targetPath)
-        return resolve({ ok: true, savedPath: targetPath })
-      } catch (copyErr: any) {
-        return resolve({ ok: false, error: copyErr?.message || String(copyErr) })
+    const res = await runProcessWithTimeout('powershell.exe', args, {
+      timeoutMs: SAVE_DIALOG_TIMEOUT_MS,
+      windowsHide: true
+    })
+    if (!res.ok) {
+      console.error('[momai-emails] Erro no diálogo de salvar anexo:', res.error, res.stderr)
+      return {
+        ok: false,
+        error: res.stdout.trim() || res.stderr || res.error?.message || 'Falha ao abrir diálogo de salvamento.'
       }
     }
-  })
+
+    const out = String(res.stdout).trim()
+    if (out.startsWith('SAVED:')) {
+      const destPath = out.slice('SAVED:'.length).trim()
+      return { ok: true, savedPath: destPath }
+    } else if (out.includes('CANCELLED')) {
+      return { ok: true, cancelled: true }
+    }
+
+    return { ok: false, error: out || 'Operação cancelada ou sem resposta.' }
+  }
+
+  // Fallback non-Windows or if script missing: copy to user's Downloads directory
+  try {
+    const downloadsDir = path.join(os.homedir(), 'Downloads')
+    if (!fs.existsSync(downloadsDir)) {
+      fs.mkdirSync(downloadsDir, { recursive: true })
+    }
+    let targetPath = path.join(downloadsDir, fileName)
+    let counter = 1
+    const ext = path.extname(fileName)
+    const nameWithoutExt = path.basename(fileName, ext)
+    while (fs.existsSync(targetPath)) {
+      targetPath = path.join(downloadsDir, `${nameWithoutExt} (${counter})${ext}`)
+      counter++
+    }
+    fs.copyFileSync(normalized, targetPath)
+    return { ok: true, savedPath: targetPath }
+  } catch (copyErr: any) {
+    return { ok: false, error: copyErr?.message || String(copyErr) }
+  }
 }
 
 module.exports = {
@@ -2832,6 +3719,8 @@ module.exports = {
   prepareOutgoingAttachments,
   isBlockedAttachmentExtension,
   findAttachmentForFilename,
+  sanitizeAttachmentFileName,
+  allocateAttachmentFileName,
   sanitizeEmailHtmlForStorage,
   getConnectedImapClient,
   releaseImapClient,
@@ -2845,6 +3734,7 @@ module.exports = {
   sendEmail,
   saveDraft,
   findDraftsFolderInList,
+  findTrashFolderInList,
   setMessageReadStatus,
   setMessageStarredStatus,
   deleteMessage,
@@ -2853,7 +3743,6 @@ module.exports = {
   downloadAttachmentToFile,
   openFileWithDefaultApp,
   saveAttachmentWithDialog,
-  generatePdfThumbnail,
   generateDocumentThumbnail,
   getAttachmentsBaseDir,
   setAttachmentsBaseDir,
@@ -2861,20 +3750,24 @@ module.exports = {
   logDiagnostic,
   setMailboxArrivalListener,
   getMessageCacheDir,
+  getLegacyMessageCacheDir,
+  migrateLegacyMessageCache,
   invalidateMessageCache,
   pruneMessageCache,
+  pruneMessageCacheAsync,
   MESSAGE_CACHE_MAX_AGE_MS,
+  MAX_INLINE_IMAGE_BYTES,
+  MAX_INLINE_PDF_BYTES,
   mapGmailCategoryToUi,
   normalizeGmailCategory,
   resolveGmailCategories,
   applyGmailCategories,
   resolveGmailCategoriesForMessages,
   listCategoryMessages,
-  getStartOfToday,
-  countUnreadTodayInFolder,
   getUnreadWindowStart,
   countUnreadInWindowInFolder,
   withTimeout,
+  withMailboxLock,
   findRuntimeScript,
   acquireMailboxLock,
   isMissingMailboxError,

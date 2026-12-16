@@ -17,6 +17,14 @@ describe('IMAP timeout resilience & auto-reconnect', () => {
     await expect(withTimeout(hanging, 50, 'Operação expirou')).rejects.toThrow('Operação expirou')
   })
 
+  it('withTimeout rejects promptly when AbortSignal aborts (BE-12)', async () => {
+    const controller = new AbortController()
+    const hanging = new Promise(() => {})
+    const pending = withTimeout(hanging, 5000, 'Operação expirou', controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   it('acquireMailboxLock returns client and lock on healthy connection', async () => {
     const fakeLock = { release: vi.fn() }
     const fakeClient = {

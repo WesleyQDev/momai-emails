@@ -56,6 +56,16 @@ describe('AccountManager account resolution and notification prefs', () => {
     expect(manager.getAccountForTool('someone@else.com')).toBeNull()
   })
 
+  it('getAccount returns null for an unknown explicit id instead of falling back to another account (BE-26)', () => {
+    const manager = makeManager()
+    manager.accounts.set('acc_a', { id: 'acc_a', email: 'a@example.com' })
+    manager.activeAccountId = 'acc_a'
+
+    expect(manager.getAccount('acc_missing')).toBeNull()
+    expect(manager.getAccount('acc_a')?.id).toBe('acc_a')
+    expect(manager.getAccount()?.id).toBe('acc_a')
+  })
+
   it('round-trips the native notifications switch', async () => {
     const manager = makeManager()
     expect((await manager.getNotificationPrefs()).notificationsEnabled).toBe(true)
@@ -68,5 +78,29 @@ describe('AccountManager account resolution and notification prefs', () => {
     await manager.setNotificationPrefs({ notificationsEnabled: true, notificationsAudioEnabled: true })
     expect((await manager.getNotificationPrefs()).notificationsEnabled).toBe(true)
     expect((await manager.getNotificationPrefs()).notificationsAudioEnabled).toBe(true)
+  })
+
+  it('caches notification prefs in memory and invalidates on set (BE-19)', async () => {
+    const storage = memoryStorage()
+    const originalGet = storage.get.bind(storage)
+    let getCalls = 0
+    storage.get = async (key: string) => {
+      if (key === 'notify-prefs') getCalls += 1
+      return originalGet(key)
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'momai-emails-strict-'))
+    tmpDirs.push(dir)
+    const manager = new AccountManager(dir, { storage })
+
+    await manager.getNotificationPrefs()
+    await manager.getNotificationPrefs()
+    expect(getCalls).toBe(1)
+
+    await manager.setNotificationPrefs({ primaryOnly: false })
+    expect(getCalls).toBe(1)
+    expect((await manager.getNotificationPrefs()).primaryOnly).toBe(false)
+
+    const fresh = new AccountManager(dir, { storage })
+    expect((await fresh.getNotificationPrefs()).primaryOnly).toBe(false)
   })
 })

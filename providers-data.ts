@@ -95,15 +95,27 @@ const PROVIDERS = {
 }
 
 function detectProviderFromEmail(email: string): string {
-  const domain = email.split('@')[1]?.toLowerCase().trim() || ''
-  if (domain.includes('gmail.com') || domain.includes('googlemail.com')) return 'gmail'
-  if (domain.includes('outlook.com') || domain.includes('live.com') || domain.includes('msn.com')) return 'outlook'
-  if (domain.includes('hotmail.com')) return 'hotmail'
-  if (domain.includes('yahoo.com') || domain.includes('yahoo.com.br') || domain.includes('ymail.com')) return 'yahoo'
+  const domain = String(email || '').split('@')[1]?.toLowerCase().trim() || ''
+  if (domain === 'gmail.com' || domain === 'googlemail.com') return 'gmail'
+  if (domain === 'outlook.com' || domain === 'live.com' || domain === 'msn.com') return 'outlook'
+  if (domain === 'hotmail.com') return 'hotmail'
+  if (domain === 'yahoo.com' || domain === 'yahoo.com.br' || domain === 'ymail.com') return 'yahoo'
   return 'custom'
+}
+
+// Only providers that document 16-character app passwords strip whitespace
+// from the password; custom/IMAP servers may have meaningful spaces.
+const APP_PASSWORD_PROVIDERS = new Set(['gmail', 'outlook', 'hotmail', 'yahoo'])
+
+function normalizeProviderPassword(providerId: string, password: unknown): string {
+  const raw = typeof password === 'string' ? password : ''
+  return APP_PASSWORD_PROVIDERS.has(String(providerId || '').toLowerCase())
+    ? raw.replace(/\s+/g, '')
+    : raw
 }
 
 module.exports = {
   PROVIDERS,
-  detectProviderFromEmail
+  detectProviderFromEmail,
+  normalizeProviderPassword
 }
