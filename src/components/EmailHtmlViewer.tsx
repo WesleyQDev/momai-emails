@@ -60,6 +60,49 @@ export const LIGHT_CANVAS_FALLBACK: EmailCanvasTheme = {
 export const RESTORED_MEDIA_SELECTOR =
   'img, svg, video, canvas, picture, embed, object, [style*="background-image"], [background], [data-email-bg]'
 
+/**
+ * Cheap native prefilter for elements that can paint their own background.
+ * Computing `getComputedStyle` for every node in a large newsletter causes
+ * synchronous style/layout work; matching this selector first keeps the
+ * authored-background behavior while skipping plain text-only nodes.
+ */
+export const IMAGE_BACKGROUND_CANDIDATE_SELECTOR = [
+  '[style*="background"]',
+  '[background]',
+  'td',
+  'th',
+  'table',
+  'tbody',
+  'thead',
+  'tfoot',
+  'tr',
+  'div',
+  'section',
+  'header',
+  'footer',
+  'article',
+  'aside',
+  'main',
+  'center',
+  'blockquote',
+  'figure',
+  'figcaption',
+  'body',
+  'html',
+  'a',
+  'span',
+  'p',
+  'li',
+  'ul',
+  'ol',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6'
+].join(', ')
+
 interface BackgroundAwareDocument {
   querySelectorAll(selectors: string): ArrayLike<Element>
   defaultView?: { getComputedStyle(element: Element): { backgroundImage?: string | null } } | null
@@ -77,7 +120,7 @@ export const tagImageBackgrounds = (doc: BackgroundAwareDocument | null | undefi
   if (!doc || !view || typeof view.getComputedStyle !== 'function') return 0
 
   let tagged = 0
-  const elements = Array.from(doc.querySelectorAll('*'))
+  const elements = Array.from(doc.querySelectorAll(IMAGE_BACKGROUND_CANDIDATE_SELECTOR))
   elements.forEach((candidate) => {
     try {
       if (typeof candidate.closest === 'function' && candidate.closest(RESTORED_MEDIA_SELECTOR)) return
@@ -91,6 +134,40 @@ export const tagImageBackgrounds = (doc: BackgroundAwareDocument | null | undefi
     }
   })
   return tagged
+}
+
+export interface EmailDocumentListeners {
+  onClick: (event: MouseEvent) => void
+  onContextMenu: (event: MouseEvent) => void
+  onMouseDown: (event: MouseEvent) => void
+}
+
+interface EmailDocumentListenerTarget {
+  addEventListener(type: string, listener: EventListener, useCapture?: boolean): void
+  removeEventListener(type: string, listener: EventListener, useCapture?: boolean): void
+}
+
+/**
+ * Registers the iframe-document interaction listeners and returns a cleanup
+ * that removes the exact same callbacks. The viewer reloads on each message
+ * and can be unmounted at any time; without this the document listeners
+ * accumulate for every load.
+ */
+export function attachEmailDocumentListeners(
+  doc: EmailDocumentListenerTarget,
+  listeners: EmailDocumentListeners
+): () => void {
+  const click = listeners.onClick as EventListener
+  const contextmenu = listeners.onContextMenu as EventListener
+  const mousedown = listeners.onMouseDown as EventListener
+  doc.addEventListener('click', click, true)
+  doc.addEventListener('contextmenu', contextmenu, true)
+  doc.addEventListener('mousedown', mousedown, true)
+  return () => {
+    doc.removeEventListener('click', click, true)
+    doc.removeEventListener('contextmenu', contextmenu, true)
+    doc.removeEventListener('mousedown', mousedown, true)
+  }
 }
 
 const isTransparentColor = (value: string): boolean => {
@@ -484,6 +561,27 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
     if (!iframe) return
 
     let resizeObserver: ResizeObserver | null = null
+    let detachDocumentListeners: (() => void) | null = null
+    let imageListenerCleanups: Array<() => void> = []
+
+    const cleanupIframeSetup = () => {
+      if (detachDocumentListeners) {
+        detachDocumentListeners()
+        detachDocumentListeners = null
+      }
+      for (const cleanup of imageListenerCleanups) {
+        try {
+          cleanup()
+        } catch {
+          // Ignore detached/foreign document nodes.
+        }
+      }
+      imageListenerCleanups = []
+      if (resizeObserver) {
+        resizeObserver.disconnect()
+        resizeObserver = null
+      }
+    }
 
     const recalculateHeight = () => {
       try {
@@ -498,6 +596,9 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
     }
 
     const handleIframeSetup = () => {
+      // A new srcdoc/load may reuse the iframe: never attach twice or leave
+      // listeners from the previous document behind.
+      cleanupIframeSetup()
       try {
         const doc = iframe.contentDocument
         if (!doc) return
@@ -579,9 +680,11 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
           } catch {}
         }
 
-        doc.addEventListener('click', handleClick, true)
-        doc.addEventListener('contextmenu', handleContextMenu, true)
-        doc.addEventListener('mousedown', handleMouseDown, true)
+        detachDocumentListeners = attachEmailDocumentListeners(doc, {
+          onClick: handleClick,
+          onContextMenu: handleContextMenu,
+          onMouseDown: handleMouseDown
+        })
 
         recalculateHeight()
 
@@ -606,8 +709,13 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
         const images = doc.querySelectorAll('img')
         images.forEach((img) => {
           if (!img.complete) {
-            img.addEventListener('load', recalculateHeight, { once: true })
-            img.addEventListener('error', recalculateHeight, { once: true })
+            const handleImageSettled = () => recalculateHeight()
+            img.addEventListener('load', handleImageSettled, { once: true })
+            img.addEventListener('error', handleImageSettled, { once: true })
+            imageListenerCleanups.push(() => {
+              img.removeEventListener('load', handleImageSettled)
+              img.removeEventListener('error', handleImageSettled)
+            })
           }
         })
 
@@ -615,7 +723,7 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
         // reflows and the height is remeasured. The iframe's own viewport
         // resizes are ignored on purpose (see above).
       } catch {
-        // Fallback gracefully
+        cleanupIframeSetup()
       }
     }
 
@@ -625,9 +733,7 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
     return () => {
       iframe.removeEventListener('load', handleIframeSetup)
       window.removeEventListener('resize', recalculateHeight)
-      if (resizeObserver) {
-        resizeObserver.disconnect()
-      }
+      cleanupIframeSetup()
     }
   }, [fullDocument])
 
