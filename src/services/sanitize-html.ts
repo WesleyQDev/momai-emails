@@ -60,6 +60,19 @@ export function sanitizeEmailHtml(raw: string): string {
   return ''
 }
 
+/**
+ * Infers whether the composer body should be sent/saved as HTML.
+ * The contentEditable DOM serializes even plain text with HTML entities and
+ * wraps line breaks/elements in tags, so any real element markup means the
+ * body must keep its HTML representation (formatted paste, inline images,
+ * links, lists, tables, styled blocks, etc.). Plain text without elements
+ * stays a plain-text message.
+ */
+export function inferIsHtml(html: string): boolean {
+  if (!html) return false
+  return /<[a-z][a-z0-9-]*(?:\s[^>]*)?\/?>/i.test(html)
+}
+
 /** Escapes a value before it is interpolated into an HTML attribute. */
 export function escapeHtmlAttribute(value: unknown): string {
   return String(value ?? '')
