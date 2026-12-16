@@ -20,7 +20,7 @@ function makeMessage(overrides: Partial<EmailMessage> = {}): EmailMessage {
     from: { name: 'Ada', address: 'ada@example.com' },
     to: [{ name: 'Bob', address: 'bob@example.com' }],
     date: '2026-09-22T10:00:00.000Z',
-    timestamp: Date.now(),
+    timestamp: Date.parse('2026-09-22T10:00:00.000Z'),
     read: true,
     starred: false,
     snippet: 'hi',

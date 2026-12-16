@@ -242,3 +242,17 @@ describe('custom server validation (BE-13)', () => {
     ).toBe(false)
   })
 })
+
+describe('backend HTML sanitizer entity handling (BE-15)', () => {
+  it('does not double-escape &amp; in attribute URLs', () => {
+    const html =
+      '<a href="https://example.com/job?a=1&amp;b=2">Link</a>' +
+      '<img src="https://media.licdn.com/a.jpg?e=1&amp;t=abc" alt="x">' +
+      '<td style="background-image:url(https://cdn.example.com/bg.png?x=1&amp;y=2)">cell</td>'
+    const safe = sanitizeEmailHtmlForStorage(html)
+    expect(safe).toContain('href="https://example.com/job?a=1&amp;b=2"')
+    expect(safe).toContain('src="https://media.licdn.com/a.jpg?e=1&amp;t=abc"')
+    expect(safe).toContain('background-image:url(https://cdn.example.com/bg.png?x=1&amp;y=2)')
+    expect(safe).not.toContain('&amp;amp;')
+  })
+})

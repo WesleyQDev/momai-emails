@@ -559,7 +559,10 @@ function escapeHtmlText(value: string): string {
 
 function escapeHtmlAttr(value: string): string {
   return String(value)
-    .replace(/&/g, '&amp;')
+    // Preserve entities already present in the parsed attribute value (for
+    // example `&amp;` in signed image URLs). Re-escaping every `&` turned them
+    // into `&amp;amp;` and broke remote/signed URLs after sanitization.
+    .replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9]+|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

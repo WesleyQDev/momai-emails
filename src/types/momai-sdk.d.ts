@@ -30,6 +30,11 @@ declare module 'momai:sdk' {
     onLocaleChange(callback: (locale: string) => void): () => void
   }
 
+  export interface MediaModule {
+    url(extensionId: string, relativePath: string): string
+    proxyUrl(remoteUrl: string): string
+  }
+
   export interface ShowContextMenuOptions {
     x: number
     y: number
@@ -205,6 +210,7 @@ declare module 'momai:sdk' {
       writeImage: (dataUrl: string) => Promise<{ ok: boolean; error?: string }>
     }
     i18n: I18nModule
+    media?: MediaModule
     ui?: UiModule
     share: ShareModule
     ContextMenu?: (props: ContextMenuProps) => import('react').ReactElement | null
@@ -240,6 +246,7 @@ interface Window {
   JSXRuntime?: typeof import('react/jsx-runtime')
   MomAISDK?: import('momai:sdk').MomAISDK
   api?: {
+    getApiBaseUrl?: () => string
     getSessionToken?: () => string
     executeExtensionCommand?: (...args: unknown[]) => Promise<unknown>
     writeTextToClipboard?: (text: string) => void

@@ -4,6 +4,11 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react'
 import sdk from 'momai:sdk'
 import { sanitizeEmailHtml } from '../services/sanitize-html'
+import {
+  createHostImageProxyUrlBuilder,
+  hydrateProxiedEmailImages,
+  proxyRemoteEmailImages
+} from '../services/email-images'
 import { useExtensionLocale } from '../services/i18n'
 
 export const EMAIL_SHELL_MAX_WIDTH_PX = 640
@@ -347,7 +352,13 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
 
   // 1. Sanitize the HTML payload safely preserving email styling and attributes
   const sanitizedHtml = useMemo(() => {
-    return sanitizeHtmlContent(html)
+    const sanitized = sanitizeHtmlContent(html)
+    const proxy = createHostImageProxyUrlBuilder(
+      sdk,
+      typeof window !== 'undefined' ? window.api : undefined
+    )
+    if (!proxy) return sanitized
+    return proxyRemoteEmailImages(sanitized, proxy)
   }, [html])
 
   // 2. Resolve the canvas colors from the active app theme tokens, so the
@@ -563,8 +574,22 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
     let resizeObserver: ResizeObserver | null = null
     let detachDocumentListeners: (() => void) | null = null
     let imageListenerCleanups: Array<() => void> = []
+    let imageHydrationAbort: AbortController | null = null
+    let imageObjectUrls: string[] = []
 
     const cleanupIframeSetup = () => {
+      if (imageHydrationAbort) {
+        imageHydrationAbort.abort()
+        imageHydrationAbort = null
+      }
+      for (const objectUrl of imageObjectUrls) {
+        try {
+          URL.revokeObjectURL(objectUrl)
+        } catch {
+          // Ignore environments without blob URL support.
+        }
+      }
+      imageObjectUrls = []
       if (detachDocumentListeners) {
         detachDocumentListeners()
         detachDocumentListeners = null
@@ -644,7 +669,8 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
           const anchorText = anchor ? (anchor.innerText || anchor.textContent || '').trim() : ''
 
           const img = target?.closest?.('img') as HTMLImageElement | null
-          const imgSrc = img?.getAttribute('src') || ''
+          const imgSrc =
+            img?.getAttribute('data-email-original-src') || img?.getAttribute('src') || ''
 
           const rawText = target ? (target.innerText || target.textContent || '').trim() : ''
           const copyableText = !sel && !anchorHref && !imgSrc ? rawText : ''
@@ -658,7 +684,7 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
             // dropped instead of being opened from the menu.
             anchorHref: anchor ? (resolveSafeExternalHref(anchor.href) ?? '') : '',
             anchorText,
-            imgSrc: imgSrc ? img?.src || imgSrc : '',
+            imgSrc: imgSrc && img ? imgSrc : '',
             copyableText,
             onSelectAll: () => {
               try {
@@ -687,6 +713,27 @@ export const EmailHtmlViewer: React.FC<EmailHtmlViewerProps> = ({ html, classNam
         })
 
         recalculateHeight()
+
+        // Proxied remote images may still require the session header (an <img>
+        // cannot send it). Hydrate them through fetch and swap to blob: URLs.
+        const hydrateController = new AbortController()
+        imageHydrationAbort = hydrateController
+        void hydrateProxiedEmailImages(doc, {
+          getSessionToken: () =>
+            typeof window !== 'undefined' ? window.api?.getSessionToken?.() ?? '' : '',
+          signal: hydrateController.signal,
+          registerObjectUrl: (url) => imageObjectUrls.push(url)
+        })
+          .then(() => {
+            if (hydrateController.signal.aborted) return
+            if (emailCanvasNeedsInversion(canvas.background)) {
+              tagImageBackgrounds(doc)
+            }
+            recalculateHeight()
+          })
+          .catch(() => {
+            // Best-effort: keep the proxied/raw markup if hydration fails.
+          })
 
         // Tag computed image backgrounds (table heroes, shorthand styles) so
         // the inversion stylesheet restores them instead of leaving negatives.
