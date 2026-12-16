@@ -16,6 +16,7 @@ import { GmailIcon, OutlookIcon, YahooIcon, CustomMailIcon } from './ProviderIco
 import { PROVIDERS, ProviderId, detectProviderFromEmail, getLocalizedProvider } from '../services/providers'
 import { useExtensionLocale, type ExtensionLocale } from '../services/i18n'
 import { emailApi } from '../services/api'
+import { clampMenuPosition } from './overlay-root'
 import { loadEmailSettings, saveEmailSettings } from '../services/settings'
 
 interface ConnectAccountViewProps {
@@ -233,10 +234,17 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
   const handleItemContextMenu = (e: React.MouseEvent, profileId: string) => {
     e.preventDefault()
     e.stopPropagation()
+    // Clamp to the viewport so the menu never overflows the right/bottom
+    // edge when the user right-clicks near a corner.
+    const viewport =
+      typeof window !== 'undefined'
+        ? { width: window.innerWidth, height: window.innerHeight }
+        : { width: e.clientX, height: e.clientY }
+    const position = clampMenuPosition(e.clientX, e.clientY, viewport)
     setContextMenu({
       visible: true,
-      x: e.clientX,
-      y: e.clientY,
+      x: position.x,
+      y: position.y,
       profileId
     })
   }

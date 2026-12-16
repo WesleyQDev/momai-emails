@@ -258,8 +258,12 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
         opening ? 'opacity-70 pointer-events-none' : ''
       } ${className}`}
     >
-      {/* Upper Area: Realistic Document Thumbnail Preview */}
-      <div className="h-28 sm:h-32 bg-[#F8F9FA] relative flex items-center justify-center p-2.5 overflow-hidden border-b border-border/50">
+      {/* Upper Area: Realistic Document Thumbnail Preview. The mock document
+          sheets below intentionally render as white paper with gray text
+          lines and file-brand fold colors in every theme: they depict an
+          external document, not app chrome. The surrounding chrome (preview
+          backdrop, loading/label text, hover buttons) uses theme tokens. */}
+      <div className="h-28 sm:h-32 bg-input/40 relative flex items-center justify-center p-2.5 overflow-hidden border-b border-border/50">
         {realThumbnail ? (
           /* Render REAL document thumbnail from PDF, Word, Excel or image */
           <div className="w-full h-full relative overflow-hidden flex items-start justify-center bg-white shadow-xs rounded-xs border border-gray-200">
@@ -286,7 +290,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
             )}
           </div>
         ) : renderingThumb ? (
-          <div className="flex flex-col items-center justify-center gap-1.5 text-slate-500">
+          <div className="flex flex-col items-center justify-center gap-1.5 text-text-muted">
             <ArrowPathIcon className="w-5 h-5 animate-spin text-info" />
             <span className="text-[10px] font-medium">{t('attachment.loadingPreview')}</span>
           </div>
@@ -371,7 +375,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
           /* General Document / Image Preview */
           <div className="flex flex-col items-center justify-center space-y-1.5">
             <OfficialFileIcon category={fileInfo.category} className="w-10 h-10 drop-shadow-sm" />
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+            <span className="text-[10px] font-bold text-text-muted uppercase tracking-wider">
               {fileInfo.label}
             </span>
           </div>
@@ -380,7 +384,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
         {/* Hover Overlay with Action Buttons (Gmail style: Abrir e Fazer Download) */}
         <div className="absolute inset-0 bg-black/45 opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center p-2 z-10">
           {opening ? (
-            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white text-slate-900 text-xs font-semibold shadow-lg">
+            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-card text-text text-xs font-semibold shadow-lg">
               <ArrowPathIcon className="w-4 h-4 animate-spin text-info" />
               <span>{t('attachment.openingComputer')}</span>
             </div>
@@ -396,10 +400,10 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
                 <button
                   type="button"
                   onClick={handleClickOpen}
-                  className="w-10 h-10 rounded-full bg-white/95 hover:bg-white text-slate-800 flex items-center justify-center shadow-lg transition-transform hover:scale-110 active:scale-95 cursor-pointer"
+                  className="w-10 h-10 rounded-full bg-card hover:bg-input text-text flex items-center justify-center shadow-lg transition-transform hover:scale-110 active:scale-95 cursor-pointer"
                   title={t('attachment.openComputer')}
                 >
-                  <ArrowTopRightOnSquareIcon className="w-5 h-5 text-slate-800 stroke-2" />
+                  <ArrowTopRightOnSquareIcon className="w-5 h-5 text-text stroke-2" />
                 </button>
               )}
 
@@ -408,10 +412,10 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
                 <button
                   type="button"
                   onClick={handleClickSave}
-                  className="w-10 h-10 rounded-full bg-white/95 hover:bg-white text-slate-800 flex items-center justify-center shadow-lg transition-transform hover:scale-110 active:scale-95 cursor-pointer"
+                  className="w-10 h-10 rounded-full bg-card hover:bg-input text-text flex items-center justify-center shadow-lg transition-transform hover:scale-110 active:scale-95 cursor-pointer"
                   title={t('attachment.download')}
                 >
-                  <ArrowDownTrayIcon className="w-5 h-5 text-slate-800 stroke-2" />
+                  <ArrowDownTrayIcon className="w-5 h-5 text-text stroke-2" />
                 </button>
               )}
             </div>

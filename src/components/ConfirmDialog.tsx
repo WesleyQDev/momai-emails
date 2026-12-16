@@ -6,7 +6,7 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import sdk from 'momai:sdk'
+import { getHostOverlayRoot } from './overlay-root'
 
 export interface ConfirmDialogProps {
   message: string
@@ -26,13 +26,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   // The host overlay root keeps full-area dialogs inside the content area so
   // they never cover the sidebar/title bar. It is mounted before any extension
   // page, so reading it during the first render avoids a fallback flash.
-  const [root] = useState<HTMLElement | null>(() => {
-    try {
-      return sdk.ui?.overlayRoot?.() ?? null
-    } catch {
-      return null
-    }
-  })
+  const [root] = useState<HTMLElement | null>(() => getHostOverlayRoot())
   const cancelButtonRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
 
@@ -98,10 +92,10 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   )
 
   if (!root) {
-    return createPortal(
-      <div className="fixed inset-0 z-[80] pointer-events-auto">{dialog}</div>,
-      document.body
-    )
+    // Fallback: portal the `absolute inset-0` dialog straight into body. A
+    // `fixed inset-0` wrapper here would cover host chrome (sidebar/title
+    // bar), which full-area extension overlays must never do.
+    return createPortal(dialog, document.body)
   }
 
   return createPortal(dialog, root)
