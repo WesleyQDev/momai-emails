@@ -368,27 +368,64 @@ class AccountManager {
     return true
   }
 
+  /**
+   * Account ids reach the avatar paths from tool args, so they must never be
+   * trusted as path fragments: only a single safe segment is accepted (no
+   * separators, no traversal, no leading dot). Generated ids look like
+   * `acc_<hex>`, which this covers without changing their storage keys.
+   */
+  private sanitizeAvatarAccountId(accountId: unknown): string | null {
+    if (typeof accountId !== 'string') return null
+    const id = accountId.trim()
+    if (!id || id.length > 128) return null
+    if (!/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(id)) return null
+    return id
+  }
+
+  /**
+   * Defence in depth for the legacy avatar file: resolve it and require the
+   * result to stay directly inside the storage directory.
+   */
+  private legacyAvatarFilePath(safeAccountId: string): string | null {
+    const storageDir = path.resolve(this.storageDir)
+    const file = path.resolve(storageDir, `avatar_${safeAccountId}.txt`)
+    if (path.dirname(file) !== storageDir) return null
+    return file
+  }
+
+  /**
+   * Avatar reads/writes must target an existing account. Before the first
+   * account load finishes, the in-memory map is not authoritative yet (boot
+   * and tests seed avatars ahead of registration), so the check only applies
+   * once accounts have been loaded.
+   */
+  private isKnownAvatarAccount(safeAccountId: string): boolean {
+    if (!this.accountsLoaded) return true
+    return this.accounts.has(safeAccountId)
+  }
+
   private async readStoredAvatar(accountId: string): Promise<string | null> {
-    if (!accountId) return null
-    if (this.avatars.has(accountId)) {
-      return this.avatars.get(accountId)!
+    const safeId = this.sanitizeAvatarAccountId(accountId)
+    if (!safeId || !this.isKnownAvatarAccount(safeId)) return null
+    if (this.avatars.has(safeId)) {
+      return this.avatars.get(safeId)!
     }
     try {
       if (this.useHostStorage()) {
-        const stored = await this.injectedStorage!.get!(this.avatarStorageKey(accountId))
+        const stored = await this.injectedStorage!.get!(this.avatarStorageKey(safeId))
         if (this.isSupportedAvatar(stored)) {
-          this.avatars.set(accountId, stored as string)
+          this.avatars.set(safeId, stored as string)
           return stored as string
         }
       }
-      const legacyFile = path.join(this.storageDir, `avatar_${accountId}.txt`)
-      if (fs.existsSync(legacyFile)) {
+      const legacyFile = this.legacyAvatarFilePath(safeId)
+      if (legacyFile && fs.existsSync(legacyFile)) {
         const raw = fs.readFileSync(legacyFile, 'utf8')
         if (this.isSupportedAvatar(raw)) {
-          this.avatars.set(accountId, raw)
+          this.avatars.set(safeId, raw)
           if (this.useHostStorage()) {
             try {
-              await this.injectedStorage!.set!(this.avatarStorageKey(accountId), raw)
+              await this.injectedStorage!.set!(this.avatarStorageKey(safeId), raw)
             } catch {}
           }
           return raw
@@ -399,27 +436,28 @@ class AccountManager {
   }
 
   public async getAvatar(accountId: string, emailHint?: string): Promise<string | null> {
-    if (!accountId) return null
-    const existing = await this.readStoredAvatar(accountId)
+    const safeId = this.sanitizeAvatarAccountId(accountId)
+    if (!safeId) return null
+    const existing = await this.readStoredAvatar(safeId)
     if (existing) return existing
 
     if (
       this.avatarFetcher &&
-      !this.removedAvatars.has(accountId) &&
-      !this.autoAvatarAttempted.has(accountId)
+      !this.removedAvatars.has(safeId) &&
+      !this.autoAvatarAttempted.has(safeId)
     ) {
       if (this.accounts.size === 0 && !emailHint) {
         try {
           await this.loadAccounts()
         } catch {}
       }
-      const email = String(emailHint || this.accounts.get(accountId)?.email || '').trim()
+      const email = String(emailHint || this.accounts.get(safeId)?.email || '').trim()
       if (email) {
-        this.autoAvatarAttempted.add(accountId)
+        this.autoAvatarAttempted.add(safeId)
         try {
           const resolved = await this.avatarFetcher(email)
           if (resolved && this.isSupportedAvatar(resolved)) {
-            await this.setAvatar(accountId, resolved)
+            await this.setAvatar(safeId, resolved)
             return resolved
           }
         } catch {}
@@ -429,15 +467,18 @@ class AccountManager {
   }
 
   public async setAvatar(accountId: string, dataUrl: string): Promise<boolean> {
-    if (!accountId || !this.isSupportedAvatar(dataUrl)) return false
+    const safeId = this.sanitizeAvatarAccountId(accountId)
+    if (!safeId || !this.isKnownAvatarAccount(safeId) || !this.isSupportedAvatar(dataUrl)) return false
     try {
-      this.avatars.set(accountId, dataUrl)
-      this.removedAvatars.delete(accountId)
+      this.avatars.set(safeId, dataUrl)
+      this.removedAvatars.delete(safeId)
       if (this.useHostStorage()) {
-        await this.injectedStorage!.set!(this.avatarStorageKey(accountId), dataUrl)
+        await this.injectedStorage!.set!(this.avatarStorageKey(safeId), dataUrl)
         return true
       }
-      fs.writeFileSync(path.join(this.storageDir, `avatar_${accountId}.txt`), dataUrl, 'utf8')
+      const legacyFile = this.legacyAvatarFilePath(safeId)
+      if (!legacyFile) return false
+      fs.writeFileSync(legacyFile, dataUrl, 'utf8')
       return true
     } catch {
       return false
@@ -445,20 +486,21 @@ class AccountManager {
   }
 
   public async removeAvatar(accountId: string): Promise<void> {
-    if (!accountId) return
-    this.avatars.delete(accountId)
-    this.removedAvatars.add(accountId)
+    const safeId = this.sanitizeAvatarAccountId(accountId)
+    if (!safeId || !this.isKnownAvatarAccount(safeId)) return
+    this.avatars.delete(safeId)
+    this.removedAvatars.add(safeId)
     try {
       if (this.useHostStorage()) {
         if (typeof this.injectedStorage!.delete === 'function') {
-          await this.injectedStorage!.delete!(this.avatarStorageKey(accountId))
+          await this.injectedStorage!.delete!(this.avatarStorageKey(safeId))
         } else {
-          await this.injectedStorage!.set!(this.avatarStorageKey(accountId), null as any)
+          await this.injectedStorage!.set!(this.avatarStorageKey(safeId), null as any)
         }
         return
       }
-      const legacyFile = path.join(this.storageDir, `avatar_${accountId}.txt`)
-      if (fs.existsSync(legacyFile)) fs.rmSync(legacyFile, { force: true })
+      const legacyFile = this.legacyAvatarFilePath(safeId)
+      if (legacyFile && fs.existsSync(legacyFile)) fs.rmSync(legacyFile, { force: true })
     } catch {}
   }
 

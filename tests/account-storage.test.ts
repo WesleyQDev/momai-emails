@@ -154,5 +154,48 @@ describe('AccountManager host storage migration', () => {
     expect(storage.map.get('avatar_acc_user')).toBe(resolved)
     expect(manager.getPublicAccounts()[0].avatar).toBe(resolved)
   })
+
+  it('rejects avatar account ids that are not a single safe segment (legacy file mode)', async () => {
+    const manager = new AccountManager(tmpDir)
+    const avatar = `data:image/jpeg;base64,${'A'.repeat(20_000)}`
+    const evilName = `momai-emails-evil-${process.pid}`
+    // Where the pre-fix legacy path (`avatar_<id>.txt`) would have escaped to.
+    const sentinel = path.join(path.dirname(tmpDir), `${evilName}.txt`)
+    fs.writeFileSync(sentinel, 'sentinel', 'utf8')
+    try {
+      expect(await manager.setAvatar(`../../${evilName}`, avatar)).toBe(false)
+      expect(await manager.getAvatar(`../../${evilName}`)).toBeNull()
+      await manager.removeAvatar(`../../${evilName}`)
+      expect(fs.readFileSync(sentinel, 'utf8')).toBe('sentinel')
+      // Backslash separators and traversal segments are rejected too.
+      expect(await manager.setAvatar(`..\\${evilName}`, avatar)).toBe(false)
+      expect(await manager.setAvatar('..', avatar)).toBe(false)
+      expect(fs.readdirSync(tmpDir).filter((f) => f.startsWith('avatar_'))).toEqual([])
+    } finally {
+      try {
+        fs.rmSync(sentinel, { force: true })
+      } catch {}
+    }
+  })
+
+  it('still persists legacy avatar files for a normal single-segment id', async () => {
+    const manager = new AccountManager(tmpDir)
+    const avatar = `data:image/jpeg;base64,${'A'.repeat(20_000)}`
+    expect(await manager.setAvatar('acc_leg1', avatar)).toBe(true)
+    expect(fs.readFileSync(path.join(tmpDir, 'avatar_acc_leg1.txt'), 'utf8')).toBe(avatar)
+    const fresh = new AccountManager(tmpDir)
+    expect(await fresh.getAvatar('acc_leg1')).toBe(avatar)
+  })
+
+  it('rejects avatar writes for unknown accounts once accounts are loaded', async () => {
+    const manager = new AccountManager(tmpDir)
+    ;(manager as any).accountsLoaded = true
+    const avatar = `data:image/jpeg;base64,${'A'.repeat(20_000)}`
+    expect(await manager.setAvatar('acc_ghost', avatar)).toBe(false)
+    expect(await manager.getAvatar('acc_ghost')).toBeNull()
+    ;(manager as any).accounts.set('acc_real', { id: 'acc_real', email: 'real@example.com' })
+    expect(await manager.setAvatar('acc_real', avatar)).toBe(true)
+    expect(await manager.getAvatar('acc_real')).toBe(avatar)
+  })
 })
 
