@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { fetchUnreadWidgetEmails, type WidgetEmail } from '../services/emailWidgets'
 import { resolveUnreadLimit } from '../unreadCustomization'
+import { useExtensionLocale } from '../../services/i18n'
+
+export const UNREAD_WIDGET_REFRESH_MS = 60_000
 
 export interface UnreadConfig {
   accountId?: string
@@ -19,6 +22,7 @@ export function useUnreadEmailsWidget(
   isEditing: boolean,
   config: UnreadConfig
 ): UnreadState {
+  const { t } = useExtensionLocale()
   const [state, setState] = useState<UnreadState>({ loading: true, error: '', rows: [], total: 0 })
   const accountId = config.accountId
   const folder = config.folder ?? 'INBOX'
@@ -28,26 +32,52 @@ export function useUnreadEmailsWidget(
 
   useEffect(() => {
     if (isEditing) {
-      setState((prev) => ({ ...prev, loading: false }))
+      setState((prev) => (prev.loading ? { ...prev, loading: false } : prev))
       return
     }
     let cancelled = false
-    async function load(): Promise<void> {
+    let inFlight = false
+    async function load(showLoading: boolean): Promise<void> {
+      if (inFlight) return
+      inFlight = true
+      if (showLoading) setState((prev) => ({ ...prev, loading: true, error: '' }))
       try {
         const result = await fetchUnreadWidgetEmails(accountId, folder, limit)
         if (!cancelled) setState({ loading: false, error: '', rows: result.rows, total: result.total })
       } catch (err) {
         if (!cancelled) {
-          setState({ loading: false, error: err instanceof Error ? err.message : 'Load failed.', rows: [], total: 0 })
+          const message = err instanceof Error && err.message.trim() ? err.message : t('widget.unread.error')
+          setState({ loading: false, error: message, rows: [], total: 0 })
         }
+      } finally {
+        inFlight = false
       }
     }
-    void load()
+    void load(true)
+
+    // The host gives no dedicated refresh hook, so keep the unread count fresh
+    // while the widget stays mounted (and refresh when returning to the app).
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void load(false)
+      }
+    }, UNREAD_WIDGET_REFRESH_MS)
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void load(false)
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility)
+    }
     return () => {
       cancelled = true
+      clearInterval(interval)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility)
+      }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isEditing, accountId, folder, limit])
+  }, [isEditing, accountId, folder, limit, t])
 
   return state
 }

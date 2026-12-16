@@ -13,6 +13,9 @@ describe('emails unread widget customization', () => {
     expect(resolveUnreadLimit({ limit: '10' })).toBe(10)
     expect(resolveUnreadLimit({ limit: 3 })).toBe(3)
     expect(resolveUnreadLimit({ limit: 'oops' })).toBe(DEFAULT_UNREAD_LIMIT)
+    expect(resolveUnreadLimit({ limit: 1 })).toBe(3)
+    expect(resolveUnreadLimit({ limit: 99 })).toBe(10)
+    expect(resolveUnreadLimit({ limit: '7' })).toBe(5)
   })
 
   it('treats only a non-default limit as customization', () => {
@@ -20,7 +23,9 @@ describe('emails unread widget customization', () => {
     expect(isUnreadConfigCustomized({})).toBe(false)
     expect(isUnreadConfigCustomized({ accountId: 'a1' })).toBe(false)
     expect(isUnreadConfigCustomized({ limit: '5' })).toBe(false)
+    expect(isUnreadConfigCustomized({ limit: '3' })).toBe(true)
     expect(isUnreadConfigCustomized({ limit: '10' })).toBe(true)
+    expect(isUnreadConfigCustomized({ limit: 'oops' })).toBe(false)
   })
 
   it('offers fixed limit choices for the host dialog', () => {
