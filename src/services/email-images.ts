@@ -51,19 +51,27 @@ const NAMED_ENTITIES: Record<string, string> = {
 }
 
 export function decodeBasicHtmlEntities(value: string): string {
-  return String(value ?? '')
-    .replace(/&#x([0-9a-f]+);?/gi, (_match, hex: string) => {
-      const code = Number.parseInt(hex, 16)
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
-    })
-    .replace(/&#(\d+);?/g, (_match, dec: string) => {
-      const code = Number.parseInt(dec, 10)
-      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
-    })
-    .replace(/&([a-zA-Z][a-zA-Z0-9]+);/g, (match, name: string) => {
-      const replacement = NAMED_ENTITIES[name.toLowerCase()]
-      return replacement === undefined ? match : replacement
-    })
+  let current = String(value ?? '')
+  // Caches written before the double-escaping bug fix may still carry values
+  // such as `&amp;amp;`; decode a few rounds until stable.
+  for (let pass = 0; pass < 3; pass++) {
+    const next = current
+      .replace(/&#x([0-9a-f]+);?/gi, (_match, hex: string) => {
+        const code = Number.parseInt(hex, 16)
+        return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+      })
+      .replace(/&#(\d+);?/g, (_match, dec: string) => {
+        const code = Number.parseInt(dec, 10)
+        return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+      })
+      .replace(/&([a-zA-Z][a-zA-Z0-9]+);/g, (match, name: string) => {
+        const replacement = NAMED_ENTITIES[name.toLowerCase()]
+        return replacement === undefined ? match : replacement
+      })
+    if (next === current) break
+    current = next
+  }
+  return current
 }
 
 function escapeHtmlAttrValue(value: string): string {

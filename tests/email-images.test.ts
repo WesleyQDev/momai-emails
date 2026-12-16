@@ -44,5 +44,6 @@ describe('proxyRemoteEmailImages', () => {
 
   it('decodes basic HTML entities from attribute values', () => {
     expect(decodeBasicHtmlEntities('https://x.test/?a=1&amp;b=2&#38;c=3')).toBe('https://x.test/?a=1&b=2&c=3')
+    expect(decodeBasicHtmlEntities('https://x.test/?a=1&amp;amp;b=2')).toBe('https://x.test/?a=1&b=2')
   })
 })
