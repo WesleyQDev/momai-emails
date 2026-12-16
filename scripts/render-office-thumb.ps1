@@ -1,3 +1,7 @@
+#Requires Windows + desktop Microsoft Word/Excel (COM automation via
+#Word.Application / Excel.Application). Renders the first page/sheet of a
+#document to PDF, then delegates the PNG render to render-pdf-thumb.ps1
+#(sibling in the same folder). Invoked by email-client.ts on win32 only.
 param(
     [string]$DocPath,
     [string]$OutPngPath

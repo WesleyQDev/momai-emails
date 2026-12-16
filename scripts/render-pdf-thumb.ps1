@@ -1,3 +1,6 @@
+#Requires Windows 10/11: renders the first page of a PDF to PNG through the
+#WinRT Windows.Data.Pdf API (System.Runtime.WindowsRuntime). Invoked by
+#email-client.ts on win32 only.
 param(
     [Parameter(Mandatory=$true)][string]$PdfPath,
     [Parameter(Mandatory=$true)][string]$PngPath,

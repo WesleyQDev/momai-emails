@@ -1,3 +1,7 @@
+#Requires Windows desktop: shows a native WinForms SaveFileDialog
+#(System.Windows.Forms) and copies $SourcePath to the chosen destination.
+#Invoked by email-client.ts on win32 only; elsewhere the caller falls back
+#to copying into the user's Downloads folder.
 param(
     [Parameter(Mandatory=$true)][string]$SourcePath,
     [Parameter(Mandatory=$false)][string]$InitialFileName = ""
