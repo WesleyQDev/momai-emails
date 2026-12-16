@@ -160,4 +160,31 @@ describe('listCategoryMessages', () => {
       total: 0
     })
   })
+
+  it('fills snippet in list results from body preview or subject fallback (BE-18)', async () => {
+    const client = fakeCategoryClient([3])
+    const listed = await listCategoryMessages(client, { id: 'a' }, 'INBOX', 'primary', 10, 0)
+    expect(listed?.messages[0].snippet).toBe('Subject 3')
+
+    const withBody = {
+      ...fakeCategoryClient([4]),
+      fetch: vi.fn(async function* () {
+        yield {
+          uid: 4,
+          seq: 4,
+          envelope: {
+            subject: 'Subject 4',
+            from: [{ name: 'S', address: 's@example.com' }],
+            to: [],
+            date: new Date(Date.UTC(2026, 0, 4))
+          },
+          flags: new Set(),
+          bodyStructure: {},
+          bodyParts: new Map([['1', Buffer.from('<p>Keyword body preview</p>')]])
+        }
+      })
+    }
+    const withSnippet = await listCategoryMessages(withBody as any, { id: 'a' }, 'INBOX', 'primary', 10, 0)
+    expect(withSnippet?.messages[0].snippet).toBe('Keyword body preview')
+  })
 })

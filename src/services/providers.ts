@@ -177,11 +177,11 @@ export function getLocalizedProviders(locale: ExtensionLocale): Record<ProviderI
  * Detect provider ID from email domain
  */
 export function detectProviderFromEmail(email: string): ProviderId {
-  const domain = email.split('@')[1]?.toLowerCase().trim() || ''
-  if (domain.includes('gmail.com') || domain.includes('googlemail.com')) return 'gmail'
-  if (domain.includes('outlook.com') || domain.includes('live.com') || domain.includes('msn.com')) return 'outlook'
-  if (domain.includes('hotmail.com')) return 'hotmail'
-  if (domain.includes('yahoo.com') || domain.includes('yahoo.com.br') || domain.includes('ymail.com')) return 'yahoo'
+  const domain = String(email || '').split('@')[1]?.toLowerCase().trim() || ''
+  if (domain === 'gmail.com' || domain === 'googlemail.com') return 'gmail'
+  if (domain === 'outlook.com' || domain === 'live.com' || domain === 'msn.com') return 'outlook'
+  if (domain === 'hotmail.com') return 'hotmail'
+  if (domain === 'yahoo.com' || domain === 'yahoo.com.br' || domain === 'ymail.com') return 'yahoo'
   return 'custom'
 }
 

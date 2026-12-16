@@ -245,6 +245,21 @@ describe('worker tool contract, validation and dispatcher (BE-02, BE-06, BE-16, 
     expect(mockedTest).toHaveBeenCalledTimes(1)
   })
 
+  it('strips spaces only for app-password providers in test_account config (BE-26)', () => {
+    const gmail = runtime.buildTestAccountConfig({ email: 'user@gmail.com', password: 'abcd efgh ijkl mnop' })
+    expect(gmail.ok).toBe(true)
+    expect(gmail.account.password).toBe('abcdefghijklmnop')
+
+    const custom = runtime.buildTestAccountConfig({
+      email: 'user@example.com',
+      password: ' pass with spaces ',
+      imap: { host: 'imap.example.com', port: 993, secure: true },
+      smtp: { host: 'smtp.example.com', port: 465, secure: true }
+    })
+    expect(custom.ok).toBe(true)
+    expect(custom.account.password).toBe(' pass with spaces ')
+  })
+
   it('emits email_sent from send/reply/forward and account_status_changed on add/remove (BE-17)', async () => {
     sentMessages = []
     const sent = await runtime.executeTool('send_email', {

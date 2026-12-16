@@ -67,9 +67,7 @@ function createIpcEmailsStorage({ send, onResponse, storageDir, timeoutMs = 3000
       },
       listKeys: storageMethods.listKeys,
       migrate: storageMethods.migrate
-    },
-    collections: area('collections', ['insert', 'list', 'count', 'search', 'remove', 'clear', 'upsert', 'upsertMany']),
-    sessionFiles: area('sessionFiles', ['write', 'read', 'list', 'remove'])
+    }
   }
 }
 

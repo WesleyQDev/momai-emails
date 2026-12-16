@@ -108,4 +108,23 @@ describe('AccountManager custom server validation (BE-13, BE-16)', () => {
     expect(allowed.ok).toBe(true)
     expect(allowed.account.imap.host).toBe('127.0.0.1')
   })
+
+  it('strips password spaces only for app-password providers (BE-26)', async () => {
+    const manager = new AccountManager(tmpDir, { storage: memoryStorage(), avatarFetcher: null })
+    const gmail = await manager.addOrUpdateAccount({
+      email: 'gmail.user@gmail.com',
+      password: 'abcd efgh ijkl mnop'
+    })
+    expect(gmail.ok).toBe(true)
+    expect(manager.accounts.get(gmail.account.id).password).toBe('abcdefghijklmnop')
+
+    const custom = await manager.addOrUpdateAccount({
+      email: 'custom@example.com',
+      password: ' pass with spaces ',
+      imap: { host: 'imap.example.com', port: 993, secure: true },
+      smtp: { host: 'smtp.example.com', port: 465, secure: true }
+    })
+    expect(custom.ok).toBe(true)
+    expect(manager.accounts.get(custom.account.id).password).toBe(' pass with spaces ')
+  })
 })
