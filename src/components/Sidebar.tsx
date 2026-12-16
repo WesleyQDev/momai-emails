@@ -15,7 +15,12 @@ import {
 } from '@heroicons/react/24/outline'
 import type { EmailFolder } from '../services/types'
 import { formatFolderName, useExtensionLocale } from '../services/i18n'
-import { mergeWithDefaultFolders } from '../services/folders'
+import {
+  isAllMailFolder,
+  isDraftsFolder,
+  isSentFolder,
+  mergeWithDefaultFolders
+} from '../services/folders'
 import { getFolderDisplayUnread } from '../services/unread-today'
 
 interface SidebarProps {
@@ -38,8 +43,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (clean.includes('starred') || clean.includes('estrela') || role === 'starred') return StarIcon
     if (clean.includes('important') || clean.includes('importante') || role === 'important') return ExclamationCircleIcon
     if (clean.includes('all mail') || clean.includes('todos') || role === 'all') return ArchiveBoxIcon
-    if (clean.includes('sent') || clean.includes('enviad') || role === 'sent') return PaperAirplaneIcon
-    if (clean.includes('draft') || clean.includes('rascunh') || role === 'drafts') return DocumentDuplicateIcon
+    if (isSentFolder(name, role)) return PaperAirplaneIcon
+    if (isDraftsFolder(name, role)) return DocumentDuplicateIcon
     if (clean.includes('trash') || clean.includes('lixeir') || role === 'trash') return TrashIcon
     if (clean.includes('junk') || clean.includes('spam') || role === 'junk') return ExclamationCircleIcon
     if (clean.includes('archive') || clean.includes('arquivo') || role === 'archive') return ArchiveBoxIcon
@@ -85,24 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
 
           {displayFolders
-            .filter((f) => {
-              // Hide "All Mail" / "Todos os E-mails" folder
-              const lower = f.name.toLowerCase().replace(/^\[gmail\]\/?/i, '').trim()
-              const pathLower = f.path.toLowerCase().replace(/^\[gmail\]\/?/i, '').trim()
-              if (
-                f.role === 'all' ||
-                lower === 'all mail' ||
-                lower === 'todos os e-mails' ||
-                lower === 'todos os emails' ||
-                lower === 'all' ||
-                pathLower.includes('all mail') ||
-                pathLower.includes('todos os e-mails') ||
-                pathLower.includes('todos os emails')
-              ) {
-                return false
-              }
-              return true
-            })
+            .filter((f) => !isAllMailFolder(f))
             .map((f) => {
               const Icon = getFolderIcon(f.role, f.name)
               const displayName = formatFolderName(f.name, f.role, locale)

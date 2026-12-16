@@ -3,6 +3,8 @@
 // next to the other UI caches; the notifier and window choices are also pushed
 // to the background worker so badges keep working while the page is closed.
 
+import { defaultStore, type KeyValueStore } from './storage'
+
 export type UnreadWindowHours = 24 | 48
 
 export interface EmailSettings {
@@ -25,24 +27,7 @@ export const DEFAULT_EMAIL_SETTINGS: EmailSettings = {
 
 const SETTINGS_KEY = 'momai_emails_v1_settings'
 
-export interface SettingsStore {
-  getItem: (key: string) => string | null
-  setItem: (key: string, value: string) => void
-  removeItem: (key: string) => void
-}
-
-const memoryStore = (): SettingsStore => {
-  const data = new Map<string, string>()
-  return {
-    getItem: (key) => (data.has(key) ? data.get(key) || null : null),
-    setItem: (key, value) => {
-      data.set(key, value)
-    },
-    removeItem: (key) => {
-      data.delete(key)
-    }
-  }
-}
+export type SettingsStore = KeyValueStore
 
 function asWindowHours(value: unknown): UnreadWindowHours {
   return value === 24 ? 24 : 48
@@ -52,14 +37,8 @@ export function unreadWindowMs(hours: UnreadWindowHours): number {
   return hours * 60 * 60 * 1000
 }
 
-let sharedMemory: SettingsStore | null = null
-
 export function defaultSettingsStore(): SettingsStore {
-  try {
-    if (typeof localStorage !== 'undefined') return localStorage
-  } catch {}
-  if (!sharedMemory) sharedMemory = memoryStore()
-  return sharedMemory
+  return defaultStore()
 }
 
 export function loadEmailSettings(store: SettingsStore = defaultSettingsStore()): EmailSettings {

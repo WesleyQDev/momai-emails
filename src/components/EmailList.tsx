@@ -27,7 +27,15 @@ import { useExtensionLocale, getCategoryInfo, formatListDate, formatFolderName }
 import { isWithinUnreadWindow, UNREAD_WINDOW_MS } from '../services/unread-today'
 import { classifyEmailCategory, countByCategory, type EmailCategory } from '../services/email-categories'
 import { EMAIL_PAGE_SIZE, getPageWindow } from '../services/paging'
-import { isArchiveFolder, isDraftMessage, isSpamFolder, isStarredFolder, getMoveTargets } from '../services/folders'
+import {
+  isArchiveFolder,
+  isDraftMessage,
+  isDraftsFolder,
+  isSentFolder,
+  isSpamFolder,
+  isStarredFolder,
+  getMoveTargets
+} from '../services/folders'
 import { formatSentRecipients, shouldShowRecipients } from '../services/recipients'
 import { isKnownDraftMessage } from '../services/draft'
 import { starredToneClass } from '../services/starred-tone'
@@ -240,7 +248,8 @@ export const EmailList: React.FC<EmailListProps> = ({
     }
     return counts
   }, [messages, classifyEmail])
-  const isSentOrDrafts = /sent|enviad|draft|rascunh/i.test(activeFolder)
+  const isSentOrDrafts =
+    isSentFolder(activeFolder, activeFolderRole) || isDraftsFolder(activeFolder, activeFolderRole)
   const threads = React.useMemo(
     () =>
       groupEmailsIntoThreads(filteredMessages, {

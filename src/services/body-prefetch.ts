@@ -5,6 +5,7 @@
 // failures are retried a bounded number of times and the queue is capped.
 
 import type { EmailMessage } from './types'
+import { SequentialQueue } from './queue'
 
 /** Pause between two body fetches so the shared IMAP socket stays responsive. */
 export const BODY_PREFETCH_THROTTLE_MS = 150
@@ -37,18 +38,37 @@ function taskKey(task: BodyPrefetchTask): string {
   return `${task.accountId}:${task.message.id}`
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 export class BodyPrefetcher {
   private options: BodyPrefetchOptions | null = null
-  private queue: BodyPrefetchTask[] = []
-  private queuedKeys = new Set<string>()
-  private attempts = new Map<string, number>()
-  private isRunning = false
-  private cancelled = false
-  private generation = 0
+  private readonly queue = new SequentialQueue<BodyPrefetchTask>({
+    keyOf: taskKey,
+    filter: (task) => {
+      const options = this.options
+      return options ? !options.isCached(task.accountId, task.message.id) : false
+    },
+    execute: async (task, isCurrent) => {
+      const options = this.options
+      if (!options) return false
+      if (options.isCached(task.accountId, task.message.id)) return true
+      const res = await options.fetchBody(task.message, task.accountId)
+      if (!isCurrent()) return false
+      if (res && res.ok && res.email) {
+        options.onBodyLoaded(task.accountId, task.message, res.email)
+        return true
+      }
+      return false
+    },
+    throttleMs: () => {
+      const options = this.options
+      return options && typeof options.throttleMs === 'number' ? options.throttleMs : BODY_PREFETCH_THROTTLE_MS
+    },
+    maxAttempts: () => {
+      const options = this.options
+      return options && typeof options.maxAttempts === 'number' ? options.maxAttempts : BODY_PREFETCH_MAX_ATTEMPTS
+    },
+    maxQueue: BODY_PREFETCH_MAX_QUEUE,
+    throttleOnlyWhilePending: true
+  })
 
   public configure(options: BodyPrefetchOptions): void {
     this.options = options
@@ -66,105 +86,24 @@ export class BodyPrefetcher {
     const options = this.options
     if (!options || !accountId) return
 
-    const accepted: BodyPrefetchTask[] = []
+    const tasks: BodyPrefetchTask[] = []
     for (const message of messages) {
       if (!message || !message.id) continue
-      const task: BodyPrefetchTask = { accountId, message }
-      const key = taskKey(task)
-      if (this.queuedKeys.has(key)) continue
-      if (options.isCached(accountId, message.id)) continue
-      this.queuedKeys.add(key)
-      accepted.push(task)
+      tasks.push({ accountId, message })
     }
-    if (accepted.length === 0) return
+    if (tasks.length === 0) return
 
-    if (priority === 'urgent') this.queue.unshift(...accepted)
-    else this.queue.push(...accepted)
-
-    this.trimQueue()
-    this.cancelled = false
-    void this.pump()
+    const accepted = this.queue.enqueue(tasks, priority === 'urgent' ? 'front' : 'back')
+    if (accepted === 0) return
+    this.queue.start()
   }
 
   /** Drops the queue and cancels the in-flight fetch (account switch / unmount). */
   public stop(): void {
-    this.generation += 1
-    this.cancelled = true
-    this.isRunning = false
-    this.queue = []
-    this.queuedKeys.clear()
-    this.attempts.clear()
+    this.queue.stop()
   }
 
   public get pendingCount(): number {
-    return this.queue.length
-  }
-
-  private trimQueue(): void {
-    while (this.queue.length > BODY_PREFETCH_MAX_QUEUE) {
-      const dropped = this.queue.pop()
-      if (!dropped) break
-      this.queuedKeys.delete(taskKey(dropped))
-    }
-  }
-
-  private async pump(): Promise<void> {
-    if (this.isRunning) return
-    const generation = this.generation
-    this.isRunning = true
-
-    while (!this.cancelled && this.generation === generation && this.queue.length > 0) {
-      const task = this.queue.shift() as BodyPrefetchTask
-      const key = taskKey(task)
-      const options = this.options
-      if (!options) break
-
-      let handled = false
-      try {
-        if (options.isCached(task.accountId, task.message.id)) {
-          handled = true
-        } else {
-          const res = await options.fetchBody(task.message, task.accountId)
-          if (this.cancelled || this.generation !== generation) break
-          if (res && res.ok && res.email) {
-            options.onBodyLoaded(task.accountId, task.message, res.email)
-            handled = true
-          }
-        }
-      } catch {
-        handled = false
-      }
-
-      if (this.cancelled || this.generation !== generation) break
-      if (handled) {
-        this.attempts.delete(key)
-        this.queuedKeys.delete(key)
-      } else {
-        this.retry(task)
-      }
-
-      const throttle = typeof options.throttleMs === 'number' ? options.throttleMs : BODY_PREFETCH_THROTTLE_MS
-      if (throttle > 0 && this.queue.length > 0) await delay(throttle)
-    }
-
-    if (this.generation === generation) {
-      this.isRunning = false
-    }
-  }
-
-  private retry(task: BodyPrefetchTask): void {
-    const key = taskKey(task)
-    const attempts = (this.attempts.get(key) || 0) + 1
-    const options = this.options
-    const maxAttempts =
-      options && typeof options.maxAttempts === 'number' ? options.maxAttempts : BODY_PREFETCH_MAX_ATTEMPTS
-    if (attempts < maxAttempts) {
-      this.attempts.set(key, attempts)
-      this.queue.push(task)
-      this.queuedKeys.add(key)
-      return
-    }
-    this.attempts.delete(key)
-    this.queuedKeys.delete(key)
+    return this.queue.pendingCount
   }
 }

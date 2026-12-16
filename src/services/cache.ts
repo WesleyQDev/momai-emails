@@ -2,6 +2,7 @@
 // Persistent storage cache for MomAI Emails using localStorage
 
 import type { EmailAttachment, EmailFolder, EmailMessage, PublicEmailAccount } from './types'
+import { defaultStore, listStoreKeys, type KeyValueStore } from './storage'
 
 const PREFIX = 'momai_emails_v1_'
 
@@ -38,16 +39,14 @@ function bodyStorageKey(accId: string, msgId: string): string {
  * Drops the oldest persisted bodies to make room. Body entries are pure cache,
  * so evicting them is always safe; accounts, folders and message headers stay.
  */
-function evictOldestBodyEntries(keepKey: string): void {
+function evictOldestBodyEntries(store: KeyValueStore, keepKey: string): void {
   try {
-    const keys: string[] = []
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index)
-      if (key && key.startsWith(`${PREFIX}body_`) && key !== keepKey) keys.push(key)
-    }
+    const keys = listStoreKeys(store).filter(
+      (key) => key.startsWith(`${PREFIX}body_`) && key !== keepKey
+    )
     const removeCount = Math.max(1, Math.ceil(keys.length * BODY_EVICTION_RATIO))
     for (let index = 0; index < removeCount; index += 1) {
-      localStorage.removeItem(keys[index])
+      store.removeItem(keys[index])
     }
   } catch {}
 }
@@ -57,20 +56,20 @@ function evictOldestBodyEntries(keepKey: string): void {
  * Errors are swallowed because the caches are an optimization, never the
  * source of truth.
  */
-function writeEntry(key: string, payload: string): void {
+function writeEntry(store: KeyValueStore, key: string, payload: string): void {
   try {
-    localStorage.setItem(key, payload)
+    store.setItem(key, payload)
     return
   } catch {}
-  evictOldestBodyEntries(key)
+  evictOldestBodyEntries(store, key)
   try {
-    localStorage.setItem(key, payload)
+    store.setItem(key, payload)
   } catch {}
 }
 
-function readEntry<T>(key: string, parse: (value: string) => T): T | null {
+function readEntry<T>(store: KeyValueStore, key: string, parse: (value: string) => T): T | null {
   try {
-    const data = localStorage.getItem(key)
+    const data = store.getItem(key)
     return data ? parse(data) : null
   } catch {
     return null
@@ -78,52 +77,64 @@ function readEntry<T>(key: string, parse: (value: string) => T): T | null {
 }
 
 export const emailStorageCache = {
-  getAccounts(): PublicEmailAccount[] | null {
-    return readEntry(`${PREFIX}accounts`, (data) => JSON.parse(data))
+  getAccounts(store: KeyValueStore = defaultStore()): PublicEmailAccount[] | null {
+    return readEntry(store, `${PREFIX}accounts`, (data) => JSON.parse(data))
   },
-  setAccounts(accounts: PublicEmailAccount[]) {
+  setAccounts(accounts: PublicEmailAccount[], store: KeyValueStore = defaultStore()) {
     try {
-      writeEntry(`${PREFIX}accounts`, JSON.stringify(accounts))
+      writeEntry(store, `${PREFIX}accounts`, JSON.stringify(accounts))
     } catch {}
   },
-  getFolders(accId: string): EmailFolder[] | null {
-    return readEntry(`${PREFIX}folders_${accId}`, (data) => JSON.parse(data))
+  getFolders(accId: string, store: KeyValueStore = defaultStore()): EmailFolder[] | null {
+    return readEntry(store, `${PREFIX}folders_${accId}`, (data) => JSON.parse(data))
   },
-  setFolders(accId: string, folders: EmailFolder[]) {
+  setFolders(accId: string, folders: EmailFolder[], store: KeyValueStore = defaultStore()) {
     try {
-      writeEntry(`${PREFIX}folders_${accId}`, JSON.stringify(folders))
+      writeEntry(store, `${PREFIX}folders_${accId}`, JSON.stringify(folders))
     } catch {}
   },
-  getFolderEmails(accId: string, folder: string, category?: string): EmailMessage[] | null {
+  getFolderEmails(
+    accId: string,
+    folder: string,
+    category?: string,
+    store: KeyValueStore = defaultStore()
+  ): EmailMessage[] | null {
     const key = `${PREFIX}emails_${accId}_${folder}${category ? `_${category}` : ''}`
-    return readEntry(key, (data) => {
+    return readEntry(store, key, (data) => {
       const parsed = JSON.parse(data)
       if (!Array.isArray(parsed)) throw new Error('invalid folder cache entry')
       return parsed.filter((m: EmailMessage) => !m.accountId || m.accountId === accId)
     })
   },
-  setFolderEmails(accId: string, folder: string, messages: EmailMessage[], category?: string) {
+  setFolderEmails(
+    accId: string,
+    folder: string,
+    messages: EmailMessage[],
+    category?: string,
+    store: KeyValueStore = defaultStore()
+  ) {
     try {
       const key = `${PREFIX}emails_${accId}_${folder}${category ? `_${category}` : ''}`
       writeEntry(
+        store,
         key,
         JSON.stringify(messages.slice(0, MAX_STORED_FOLDER_MESSAGES))
       )
     } catch {}
   },
-  getEmailBody(accId: string, msgId: string): EmailMessage | null {
-    return readEntry(bodyStorageKey(accId, msgId), (data) => JSON.parse(data))
+  getEmailBody(accId: string, msgId: string, store: KeyValueStore = defaultStore()): EmailMessage | null {
+    return readEntry(store, bodyStorageKey(accId, msgId), (data) => JSON.parse(data))
   },
-  setEmailBody(accId: string, msgId: string, email: EmailMessage) {
+  setEmailBody(accId: string, msgId: string, email: EmailMessage, store: KeyValueStore = defaultStore()) {
     try {
       const payload = JSON.stringify(stripAttachmentPayloads(email))
       if (payload.length > MAX_STORED_BODY_CHARS) return
-      writeEntry(bodyStorageKey(accId, msgId), payload)
+      writeEntry(store, bodyStorageKey(accId, msgId), payload)
     } catch {}
   },
-  removeEmailBody(accId: string, msgId: string) {
+  removeEmailBody(accId: string, msgId: string, store: KeyValueStore = defaultStore()) {
     try {
-      localStorage.removeItem(bodyStorageKey(accId, msgId))
+      store.removeItem(bodyStorageKey(accId, msgId))
     } catch {}
   }
 }

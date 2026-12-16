@@ -3,11 +3,9 @@
 // Photos are downscaled to a small JPEG thumbnail before storage so a phone
 // picture never exceeds the renderer quota and silently disappears on reload.
 
-export interface AvatarStore {
-  getItem: (key: string) => string | null
-  setItem: (key: string, value: string) => void
-  removeItem: (key: string) => void
-}
+import { defaultStore, type KeyValueStore } from './storage'
+
+export type AvatarStore = KeyValueStore
 
 export const AVATAR_SIZE_PX = 128
 export const MAX_AVATAR_BYTES = 80_000
@@ -30,29 +28,8 @@ export function isOversizedAvatar(dataUrl: string): boolean {
   return estimateDataUrlBytes(dataUrl) > MAX_AVATAR_BYTES
 }
 
-function memoryStore(): AvatarStore {
-  const data = new Map<string, string>()
-  return {
-    getItem: (key) => (data.has(key) ? data.get(key) ?? null : null),
-    setItem: (key, value) => {
-      data.set(key, value)
-    },
-    removeItem: (key) => {
-      data.delete(key)
-    },
-  }
-}
-
-let sharedMemory: AvatarStore | null = null
-
 export function defaultAvatarStore(): AvatarStore {
-  try {
-    if (typeof localStorage !== 'undefined') return localStorage
-  } catch {
-    // Fall through to memory when storage is unavailable.
-  }
-  if (!sharedMemory) sharedMemory = memoryStore()
-  return sharedMemory
+  return defaultStore()
 }
 
 export function loadAvatar(store: AvatarStore, accountId: string): string | null {
