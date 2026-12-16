@@ -5,6 +5,7 @@ import * as path from 'node:path'
 
 const { AccountManager } = require('../account-manager.ts')
 const emailClient = require('../email-client.ts')
+const { installFakeKeychain } = require('./helpers/fake-keychain.ts')
 
 function memoryStorage() {
   const map = new Map<string, any>()
@@ -30,8 +31,10 @@ const originalEmailClient = {
 
 describe('AccountManager remembered passwords', () => {
   let tmpDir: string
+  let restoreKeychain: () => void
 
   beforeEach(() => {
+    restoreKeychain = installFakeKeychain()
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'momai-emails-remember-'))
     // Keep account creation offline: accept the connection and let the UID
     // priming finish without touching the network.
@@ -44,6 +47,7 @@ describe('AccountManager remembered passwords', () => {
     emailClient.testAccountConnection = originalEmailClient.testAccountConnection
     emailClient.getMailboxStatus = originalEmailClient.getMailboxStatus
     emailClient.fetchMessages = originalEmailClient.fetchMessages
+    restoreKeychain()
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     } catch {}

@@ -161,7 +161,8 @@ const {
   generatePdfThumbnail,
   generateDocumentThumbnail,
   isRetryableFolderReadError,
-  setDiagnosticSink
+  setDiagnosticSink,
+  logDiagnostic
 } = require('./email-client.ts')
 
 // Extension diagnostics belong in the host log at info level, not on stderr
@@ -311,12 +312,27 @@ function listEmailsSingleFlight(key: string, run: () => Promise<any>): Promise<a
   return task
 }
 
+async function ensureAccountsLoadedForTool(): Promise<boolean> {
+  if (accountManager.isAccountsLoaded()) return true
+  try {
+    const loaded = await accountManager.ensureAccountsLoaded()
+    if (!loaded) {
+      const reason = accountManager.getAccountsLoadError() || 'Armazenamento de contas indisponível.'
+      logDiagnostic(`[runtime:momai-emails] Account storage load failed: ${reason}`)
+      return false
+    }
+    return true
+  } catch (err: any) {
+    logDiagnostic(`[runtime:momai-emails] Account storage load failed: ${err?.message || String(err)}`)
+    return false
+  }
+}
+
 async function resolveAccountForTool(accountId?: string): Promise<any | null> {
   let account = accountManager.getAccountForTool(accountId)
   if (!account && !accountManager.isAccountsLoaded()) {
-    try {
-      await accountManager.ensureAccountsLoaded()
-    } catch {}
+    const loaded = await ensureAccountsLoadedForTool()
+    if (!loaded) return null
     account = accountManager.getAccountForTool(accountId)
   }
   return account
@@ -338,18 +354,18 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
 
     // ── Account Management ──
     case 'list_accounts': {
-      if (!accountManager.isAccountsLoaded()) {
-        try {
-          await accountManager.ensureAccountsLoaded()
-        } catch {}
+      const loaded = await ensureAccountsLoadedForTool()
+      if (!loaded) {
+        return {
+          ok: false,
+          error: accountManager.getAccountsLoadError() || 'Não foi possível carregar as contas armazenadas.',
+          errorCode: 'storage_unavailable',
+          retryable: true,
+          accounts: [],
+          total: 0
+        }
       }
-      let accounts = accountManager.getPublicAccounts()
-      if (accounts.length === 0) {
-        try {
-          await accountManager.loadAccounts()
-        } catch {}
-        accounts = accountManager.getPublicAccounts()
-      }
+      const accounts = accountManager.getPublicAccounts()
       return {
         ok: true,
         accounts,
@@ -364,6 +380,16 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
     }
 
     case 'add_account': {
+      const loaded = await ensureAccountsLoadedForTool()
+      if (!loaded) {
+        return {
+          ok: false,
+          error: accountManager.getAccountsLoadError() || 'Não foi possível carregar as contas armazenadas.',
+          errorCode: 'storage_unavailable',
+          retryable: true,
+          persisted: false
+        }
+      }
       const res = await accountManager.addOrUpdateAccount(args)
       if (res.ok) {
         safeSend({
@@ -376,46 +402,86 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
     }
 
     case 'remove_account': {
-      if (!accountManager.isAccountsLoaded()) {
-        try {
-          await accountManager.ensureAccountsLoaded()
-        } catch {}
+      const loaded = await ensureAccountsLoadedForTool()
+      if (!loaded) {
+        return {
+          ok: false,
+          error: accountManager.getAccountsLoadError() || 'Não foi possível carregar as contas armazenadas.',
+          errorCode: 'storage_unavailable',
+          retryable: true,
+          persisted: false
+        }
       }
       const ok = await accountManager.removeAccount(args.id || args.accountId)
-      return { ok }
+      if (!ok) {
+        return {
+          ok: false,
+          error: 'Não foi possível remover a conta (conta não encontrada ou armazenamento indisponível).',
+          persisted: false
+        }
+      }
+      return { ok: true, persisted: true }
     }
 
     // Internal (UI-only) handlers for the connection form autofill. They are
     // intentionally not declared as manifest tools: the Assistant never reads
     // credentials, only the extension UI filling its own form.
     case 'get_remembered_password': {
-      if (!accountManager.isAccountsLoaded()) {
-        try {
-          await accountManager.ensureAccountsLoaded()
-        } catch {}
+      const loaded = await ensureAccountsLoadedForTool()
+      if (!loaded) {
+        return {
+          ok: false,
+          error: accountManager.getAccountsLoadError() || 'Não foi possível carregar as contas armazenadas.',
+          errorCode: 'storage_unavailable',
+          retryable: true
+        }
       }
       const password = accountManager.getRememberedPassword(args.email || args.accountId)
       return password ? { ok: true, password } : { ok: false }
     }
 
     case 'forget_remembered_password': {
-      if (!accountManager.isAccountsLoaded()) {
-        try {
-          await accountManager.ensureAccountsLoaded()
-        } catch {}
+      const loaded = await ensureAccountsLoadedForTool()
+      if (!loaded) {
+        return {
+          ok: false,
+          error: accountManager.getAccountsLoadError() || 'Não foi possível carregar as contas armazenadas.',
+          errorCode: 'storage_unavailable',
+          retryable: true,
+          persisted: false
+        }
       }
       const ok = await accountManager.forgetRememberedPassword(args.email || args.accountId)
-      return { ok }
+      if (!ok) {
+        return {
+          ok: false,
+          error: 'Não foi possível remover a senha lembrada.',
+          persisted: false
+        }
+      }
+      return { ok: true, persisted: true }
     }
 
     case 'set_active_account': {
-      if (!accountManager.isAccountsLoaded()) {
-        try {
-          await accountManager.ensureAccountsLoaded()
-        } catch {}
+      const loaded = await ensureAccountsLoadedForTool()
+      if (!loaded) {
+        return {
+          ok: false,
+          error: accountManager.getAccountsLoadError() || 'Não foi possível carregar as contas armazenadas.',
+          errorCode: 'storage_unavailable',
+          retryable: true,
+          persisted: false
+        }
       }
-      const ok = accountManager.setActiveAccount(args.id || args.accountId)
-      return { ok }
+      const ok = await accountManager.setActiveAccount(args.id || args.accountId)
+      if (!ok) {
+        return {
+          ok: false,
+          error: 'Não foi possível definir a conta ativa.',
+          persisted: false
+        }
+      }
+      return { ok: true, persisted: true }
     }
 
     case 'test_account': {
@@ -483,7 +549,11 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
           Array.isArray(result?.messages) &&
           result.messages.length > 0
         ) {
-          void accountManager.observeFetchedInboxMessages(account.id, result.messages).catch(() => {})
+          void accountManager
+            .observeFetchedInboxMessages(account.id, result.messages)
+            .catch((err: any) =>
+              logDiagnostic(`[runtime:momai-emails] Failed to observe fetched inbox messages: ${err?.message || err}`)
+            )
         }
         return {
           ok: true,
@@ -520,7 +590,9 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
 
         // Mark as read automatically when opened, unless the reader opted out
         if (args.markRead !== false) {
-          setMessageReadStatus(account, email.uid, true, folder).catch(() => {})
+          setMessageReadStatus(account, email.uid, true, folder).catch((err: any) =>
+            logDiagnostic(`[runtime:momai-emails] Failed to mark opened email as read: ${err?.message || err}`)
+          )
         }
 
         return {
@@ -804,7 +876,9 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
       const uid = parseInt(args.messageId || args.uid, 10)
       const ok = await setMessageReadStatus(account, uid, true, args.folder || 'INBOX')
       if (ok) {
-        accountManager.checkAllAccountsForNewEmails().catch(() => {})
+        accountManager.checkAllAccountsForNewEmails().catch((err: any) =>
+          logDiagnostic(`[runtime:momai-emails] Background check after mark_as_read failed: ${err?.message || err}`)
+        )
         const currentUnread = accountManager.getTotalUnreadCount()
         const hasUnread = currentUnread > 1
         safeSend({
@@ -822,7 +896,9 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
       const uid = parseInt(args.messageId || args.uid, 10)
       const ok = await setMessageReadStatus(account, uid, false, args.folder || 'INBOX')
       if (ok) {
-        accountManager.checkAllAccountsForNewEmails().catch(() => {})
+        accountManager.checkAllAccountsForNewEmails().catch((err: any) =>
+          logDiagnostic(`[runtime:momai-emails] Background check after mark_as_unread failed: ${err?.message || err}`)
+        )
         safeSend({
           type: 'event',
           eventType: 'badge_update',
@@ -862,14 +938,19 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
     }
 
     case 'set_notification_prefs': {
-      const prefs = await accountManager.setNotificationPrefs({
-        primaryOnly: typeof args.primaryOnly === 'boolean' ? args.primaryOnly : undefined,
-        notificationsEnabled: typeof args.notificationsEnabled === 'boolean' ? args.notificationsEnabled : undefined,
-        notificationsAudioEnabled:
-          typeof args.notificationsAudioEnabled === 'boolean' ? args.notificationsAudioEnabled : undefined,
-        unreadWindowHours: typeof args.unreadWindowHours === 'number' ? args.unreadWindowHours : undefined
-      })
-      return { ok: true, ...prefs }
+      try {
+        const prefs = await accountManager.setNotificationPrefs({
+          primaryOnly: typeof args.primaryOnly === 'boolean' ? args.primaryOnly : undefined,
+          notificationsEnabled: typeof args.notificationsEnabled === 'boolean' ? args.notificationsEnabled : undefined,
+          notificationsAudioEnabled:
+            typeof args.notificationsAudioEnabled === 'boolean' ? args.notificationsAudioEnabled : undefined,
+          unreadWindowHours: typeof args.unreadWindowHours === 'number' ? args.unreadWindowHours : undefined
+        })
+        return { ok: true, persisted: true, ...prefs }
+      } catch (err: any) {
+        logDiagnostic(`[runtime:momai-emails] Failed to persist notification preferences: ${err?.message || err}`)
+        return { ok: false, error: err?.message || String(err), persisted: false }
+      }
     }
 
     case 'get_avatar': {
@@ -879,12 +960,18 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
 
     case 'set_avatar': {
       const ok = await accountManager.setAvatar(args.accountId || args.id, args.avatar)
-      return { ok }
+      if (!ok) {
+        return { ok: false, error: 'Não foi possível salvar o avatar.', persisted: false }
+      }
+      return { ok: true, persisted: true }
     }
 
     case 'remove_avatar': {
-      await accountManager.removeAvatar(args.accountId || args.id)
-      return { ok: true }
+      const ok = await accountManager.removeAvatar(args.accountId || args.id)
+      if (!ok) {
+        return { ok: false, error: 'Não foi possível remover o avatar.', persisted: false }
+      }
+      return { ok: true, persisted: true }
     }
 
     case 'sync': {
@@ -903,7 +990,9 @@ process.on('message', async (msg: any) => {
   if (msg.type === 'storage-response') {
     try {
       storageResponseListener?.(msg)
-    } catch {}
+    } catch (err: any) {
+      logDiagnostic(`[runtime:momai-emails] Storage response handler failed: ${err?.message || err}`)
+    }
     return
   }
   if (msg.type === 'execute') {
