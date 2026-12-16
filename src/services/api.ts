@@ -7,12 +7,9 @@ import type {
   AddAccountPayload,
   EmailFolder,
   EmailMessage,
-  ForwardEmailPayload,
   PublicEmailAccount,
-  ReplyEmailPayload,
   SaveDraftPayload,
-  SendEmailPayload,
-  TestAccountPayload
+  SendEmailPayload
 } from './types'
 
 export interface CommandFailure {
@@ -90,8 +87,6 @@ export const emailApi = {
     executeCommand<{ ok: true; persisted?: boolean }>('remove_account', { accountId }),
   setActiveAccount: (accountId: string) =>
     executeCommand<{ ok: true; persisted?: boolean }>('set_active_account', { accountId }),
-  testAccount: (data: TestAccountPayload) =>
-    executeCommand<{ ok: true }>('test_account', data, 20000),
   // Remembered password for the connection form autofill (encrypted at rest by the worker)
   getRememberedPassword: (emailOrId: string) =>
     executeCommand<{ ok: true; password?: string }>('get_remembered_password', { email: emailOrId }),
@@ -185,10 +180,6 @@ export const emailApi = {
     executeCommand<{ ok: true; messageId?: string }>('send_email', payload, 30000),
   saveDraft: (payload: SaveDraftPayload) =>
     executeCommand<{ ok: true; draftsFolder?: string }>('save_draft', payload, 30000),
-  replyEmail: (payload: ReplyEmailPayload) =>
-    executeCommand<{ ok: true; messageId?: string }>('reply_email', payload, 30000),
-  forwardEmail: (payload: ForwardEmailPayload) =>
-    executeCommand<{ ok: true; messageId?: string }>('forward_email', payload, 30000),
   markAsRead: (messageId: string, folder = 'INBOX', accountId?: string) =>
     executeCommand<{ ok: true }>('mark_as_read', { messageId, folder, accountId }),
   markAsUnread: (messageId: string, folder = 'INBOX', accountId?: string) =>
@@ -229,8 +220,6 @@ export const emailApi = {
     executeCommand<{ ok: true; avatar?: string | null }>('get_avatar', { accountId, email }),
   setAvatar: (accountId: string, avatar: string) =>
     executeCommand<{ ok: true; persisted?: boolean }>('set_avatar', { accountId, avatar }),
-  removeAvatar: (accountId: string) =>
-    executeCommand<{ ok: true; persisted?: boolean }>('remove_avatar', { accountId }),
 
   sync: () => executeCommand<{ ok: true }>('sync')
 }

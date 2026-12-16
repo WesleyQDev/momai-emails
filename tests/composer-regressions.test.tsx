@@ -139,4 +139,20 @@ describe('EmailComposer editor regressions (UI-02, UI-03, UI-04)', () => {
     expect(addUrlsBlock).not.toContain("startsWith('data:image/')")
     expect(addUrlsBlock).not.toContain('startsWith(\'blob:\')')
   })
+
+  it('UI-27/UI-33: does not mount closed composer hooks and drops dead blob revoke branch', () => {
+    const closedMarkup = renderToStaticMarkup(
+      createElement(EmailComposer, {
+        isOpen: false,
+        accounts: [],
+        activeAccountId: null,
+        onClose: vi.fn(),
+        onSend: vi.fn().mockResolvedValue({ ok: true })
+      })
+    )
+    expect(closedMarkup).toBe('')
+    expect(source).toContain('if (!props.isOpen) return null')
+    expect(source).not.toContain('URL.revokeObjectURL')
+    expect(source).not.toContain('createObjectURL')
+  })
 })

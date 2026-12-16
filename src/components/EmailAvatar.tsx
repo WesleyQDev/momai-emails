@@ -74,12 +74,12 @@ function detectCompanyDomain(name?: string, address?: string): string | null {
 const loadedDomains = new Set<string>()
 const failedDomains = new Set<string>()
 
-export const EmailAvatar: React.FC<EmailAvatarProps> = ({
+export const EmailAvatar = React.memo(function EmailAvatar({
   name,
   address,
   size = 'md',
   className = ''
-}) => {
+}: EmailAvatarProps) {
   const displayName = name?.trim() || address?.trim() || '?'
   const initial = displayName.charAt(0).toUpperCase()
   const companyDomain = detectCompanyDomain(name, address)
@@ -141,4 +141,4 @@ export const EmailAvatar: React.FC<EmailAvatarProps> = ({
       <span>{initial}</span>
     </div>
   )
-}
+})

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react'
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import sdk from 'momai:sdk'
 import {
   StarIcon as StarSolid,
@@ -24,7 +24,7 @@ import type { EmailMessage, EmailAttachment, EmailFolder } from '../services/typ
 import { EmailAvatar } from './EmailAvatar'
 import { AttachmentBadge } from './AttachmentBadge'
 import ContextMenu from './ContextMenu'
-import { useExtensionLocale, getCategoryInfo, formatListDate, formatFolderName } from '../services/i18n'
+import { useExtensionLocale, getCategoryInfo, formatListDate, formatFolderName, type ExtensionLocale } from '../services/i18n'
 import { isWithinUnreadWindow, UNREAD_WINDOW_MS } from '../services/unread-today'
 import { classifyEmailCategory, countByCategory, type EmailCategory } from '../services/email-categories'
 import { EMAIL_PAGE_SIZE, getPageWindow } from '../services/paging'
@@ -77,6 +77,308 @@ export function pruneSelectedIds(
   const presentIds = new Set(messages.map((m) => m.id))
   return new Set([...selectedIds].filter((id) => presentIds.has(id)))
 }
+
+interface EmailListRowActions {
+  prefetch: (msg: EmailMessage) => void
+  select: (msg: EmailMessage) => void
+  toggleStarred: (id: string, currentStarred: boolean) => void
+  markRead: (id: string) => void
+  markUnread: (id: string) => void
+  delete: (id: string) => void
+  openAttachment: (
+    msg: EmailMessage,
+    attachment: EmailAttachment
+  ) => Promise<{ ok: boolean; error?: string; cancelled?: boolean } | void> | void
+  reply: (msg: EmailMessage) => void
+  notSpam: (id: string) => void
+}
+
+interface EmailListRowProps {
+  msg: EmailMessage
+  threadCount: number
+  isSelected: boolean
+  isChecked: boolean
+  showRecipients: boolean
+  isDraft: boolean
+  showingSpam: boolean
+  canMove: boolean
+  canReply: boolean
+  canOpenAttachment: boolean
+  canNotSpam: boolean
+  locale: ExtensionLocale
+  t: (key: string, vars?: Record<string, string | number>) => string
+  actions: EmailListRowActions
+  onSelectOne: (id: string, checked: boolean) => void
+  onContextMenu: (data: { x: number; y: number; msg: EmailMessage }) => void
+  onOpenMoveMenu: (data: { x: number; y: number; msg: EmailMessage }) => void
+}
+
+/**
+ * One message row. Memoized so search typing, selection changes and list
+ * refreshes only re-render the affected rows instead of the whole page.
+ * All event callbacks use the stable actions object/state setters.
+ */
+const EmailListRow = React.memo(function EmailListRow({
+  msg,
+  threadCount,
+  isSelected,
+  isChecked,
+  showRecipients,
+  isDraft,
+  showingSpam,
+  canMove,
+  canReply,
+  canOpenAttachment,
+  canNotSpam,
+  locale,
+  t,
+  actions,
+  onSelectOne,
+  onContextMenu,
+  onOpenMoveMenu
+}: EmailListRowProps) {
+  const handleOpenAttachment = React.useCallback(
+    (attachment: EmailAttachment) => actions.openAttachment(msg, attachment),
+    [actions, msg]
+  )
+
+  return (
+    <div
+      onMouseEnter={() => actions.prefetch(msg)}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        onContextMenu({ x: e.clientX, y: e.clientY, msg })
+      }}
+      className={`group flex items-start gap-2 sm:gap-3 px-3 sm:px-4 py-2 text-xs transition-colors relative flex-nowrap min-w-0 overflow-hidden ${
+        isSelected
+          ? 'bg-info/10 border-l-2 border-l-info'
+          : isChecked
+            ? 'bg-input/60'
+            : msg.read
+              ? 'bg-card hover:bg-input/30 text-text-muted'
+              : 'bg-input/20 hover:bg-input/40 text-text font-semibold'
+      }`}
+    >
+      {/* Full-row keyboard activation as a stretched real button
+          below the row content; interactive controls sit above it. */}
+      <button
+        type="button"
+        onClick={() => actions.select(msg)}
+        aria-label={t('list.openEmail', { subject: msg.subject || t('list.noSubject') })}
+        className="absolute inset-0 z-0 w-full h-full cursor-pointer rounded-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-info"
+      />
+      {/* Left check & star */}
+      <div className="relative z-10 flex items-center gap-1.5 sm:gap-2 shrink-0 pointer-events-none">
+        <input
+          type="checkbox"
+          checked={isChecked}
+          onChange={(e) => onSelectOne(msg.id, e.target.checked)}
+          aria-label={t('list.selectEmail', { subject: msg.subject || t('list.noSubject') })}
+          className="pointer-events-auto rounded border-border cursor-pointer accent-info focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+        />
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            actions.toggleStarred(msg.id, msg.starred)
+          }}
+          className="pointer-events-auto p-0.5 rounded hover:bg-input text-text-muted hover:text-highlight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+          title={msg.starred ? t('list.unfavorite') : t('list.favorite')}
+          aria-label={msg.starred ? t('list.unfavorite') : t('list.favorite')}
+        >
+          {msg.starred ? (
+            <StarSolid className={`w-4 h-4 ${starredToneClass(msg.starred)}`} />
+          ) : (
+            <StarOutline className="w-4 h-4 opacity-40 hover:opacity-100" />
+          )}
+        </button>
+      </div>
+
+      {/* Sender or recipients */}
+      {showRecipients ? (
+        <div
+          className="relative z-10 w-28 sm:w-40 md:w-48 shrink-0 truncate pointer-events-none"
+          title={(msg.to || []).map((r) => (r.name ? `${r.name} <${r.address}>` : r.address)).join(', ')}
+        >
+          <span className="truncate text-text-muted font-normal">
+            {t('list.sentTo')} {formatSentRecipients(msg.to) || msg.from.name || msg.from.address}
+          </span>
+        </div>
+      ) : (
+      <div className="relative z-10 w-28 sm:w-40 md:w-48 shrink-0 flex items-center gap-2 truncate pointer-events-none">
+        <EmailAvatar name={msg.from.name} address={msg.from.address} size="sm" />
+        {isDraft && (
+          <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-error">
+            {t('list.draftBadge')}
+          </span>
+        )}
+        <span className={`truncate ${msg.read ? 'text-text-muted font-normal' : 'text-text font-bold'}`}>
+          {msg.from.name || msg.from.address}
+        </span>
+        {threadCount > 1 && (
+          <span className="shrink-0 text-[11px] font-medium text-text-muted">
+            ({threadCount})
+          </span>
+        )}
+      </div>
+      )}
+
+      {/* Subject, snippet and attachment chips */}
+      <div className="relative z-10 flex-1 min-w-0 flex flex-col gap-0.5 pointer-events-none">
+        <div className="flex items-center gap-2 min-w-0 overflow-hidden whitespace-nowrap">
+          <span className={`truncate shrink-0 max-w-[50%] sm:max-w-[60%] md:max-w-none ${msg.read ? 'text-text/80 font-normal' : 'text-text font-bold'}`}>
+            {msg.subject || t('list.noSubject')}
+          </span>
+          {msg.snippet && (
+            <span className="text-text-muted font-normal truncate hidden lg:inline min-w-0 flex-1">
+              — {msg.snippet}
+            </span>
+          )}
+        </div>
+
+        {msg.attachments && msg.attachments.length > 0 && (() => {
+          const firstAtt = msg.attachments![0]
+          return (
+            <div className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap min-w-0">
+              <span className="pointer-events-auto relative inline-flex min-w-0">
+                <AttachmentBadge
+                  attachment={firstAtt}
+                  variant="chip"
+                  messageId={msg.id}
+                  folder={msg.folder}
+                  className="max-w-[120px] sm:max-w-[150px] py-0.5 px-2 text-[10px]"
+                  onOpen={canOpenAttachment ? handleOpenAttachment : undefined}
+                />
+              </span>
+              {msg.attachments!.length > 1 && (
+                <span
+                  className="text-[10px] text-text-muted px-1.5 py-0.5 rounded-full border border-border/70 bg-input/40 select-none shrink-0"
+                  title={t('list.attachmentsTitle', { count: msg.attachments!.length })}
+                >
+                  +{msg.attachments!.length - 1}
+                </span>
+              )}
+            </div>
+          )
+        })()}
+      </div>
+
+      {/* Right: Clip, Date or Hover Actions */}
+      <div className="relative z-10 shrink-0 flex items-center gap-2 ml-auto text-right whitespace-nowrap pointer-events-none">
+        {(msg.hasAttachments || (msg.attachments && msg.attachments.length > 0)) && (
+          <PaperClipIcon className="w-3.5 h-3.5 text-text-muted shrink-0" title={t('list.hasAttachments')} />
+        )}
+
+        {/* Action buttons on hover/focus-within */}
+        <div className="hidden group-hover:flex group-focus-within:flex items-center gap-1 pointer-events-auto">
+          {canReply && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                actions.reply(msg)
+              }}
+              className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+              title={t('list.reply')}
+              aria-label={t('list.reply')}
+            >
+              <ArrowUturnLeftIcon className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              actions.toggleStarred(msg.id, msg.starred)
+            }}
+            className="p-1 rounded hover:bg-input text-text-muted hover:text-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+            title={msg.starred ? t('list.unfavorite') : t('list.favorite')}
+            aria-label={msg.starred ? t('list.unfavorite') : t('list.favorite')}
+          >
+            {msg.starred ? (
+              <StarSolid className={`w-3.5 h-3.5 ${starredToneClass(msg.starred)}`} />
+            ) : (
+              <StarOutline className="w-3.5 h-3.5" />
+            )}
+          </button>
+          {canMove && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onOpenMoveMenu({ x: e.clientX, y: e.clientY, msg })
+              }}
+              className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+              title={t('list.move')}
+              aria-label={t('list.move')}
+            >
+              <FolderIcon className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {canNotSpam && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                actions.notSpam(msg.id)
+              }}
+              className="p-1 rounded hover:bg-input text-text-muted hover:text-success focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+              title={t('list.notSpam')}
+              aria-label={t('list.notSpam')}
+            >
+              <CheckCircleIcon className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {msg.read ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                actions.markUnread(msg.id)
+              }}
+              className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+              title={t('list.markUnread')}
+              aria-label={t('list.markUnread')}
+            >
+              <EnvelopeIcon className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                actions.markRead(msg.id)
+              }}
+              className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+              title={t('list.markRead')}
+              aria-label={t('list.markRead')}
+            >
+              <EnvelopeOpenIcon className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              actions.delete(msg.id)
+            }}
+            className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+            title={t('list.delete')}
+            aria-label={t('list.delete')}
+          >
+            <TrashIcon className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Date badge */}
+        <span className="text-[11px] text-text-muted whitespace-nowrap font-mono group-hover:hidden group-focus-within:hidden sm:group-hover:inline sm:group-focus-within:inline">
+          {formatListDate(msg.timestamp, locale)}
+        </span>
+      </div>
+    </div>
+  )
+})
 
 interface EmailListProps {
   messages: EmailMessage[]
@@ -219,12 +521,56 @@ export const EmailList: React.FC<EmailListProps> = ({
     }
   }
 
-  const toggleSelectOne = (id: string, checked: boolean) => {
-    const next = new Set(selectedIds)
-    if (checked) next.add(id)
-    else next.delete(id)
-    setSelectedIds(next)
+  const toggleSelectOne = useCallback((id: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
+
+  // Latest callbacks in a ref: the memoized rows receive one stable actions
+  // object, so parent re-renders (typing in search, notices) do not force
+  // every visible row to re-render.
+  const rowCallbacksRef = useRef({
+    onPrefetchEmail,
+    onSelectEmail,
+    onToggleStarred,
+    onMarkRead,
+    onMarkUnread,
+    onDelete,
+    onOpenAttachment,
+    onReply,
+    onNotSpam
+  })
+  rowCallbacksRef.current = {
+    onPrefetchEmail,
+    onSelectEmail,
+    onToggleStarred,
+    onMarkRead,
+    onMarkUnread,
+    onDelete,
+    onOpenAttachment,
+    onReply,
+    onNotSpam
   }
+  const rowActions = useMemo<EmailListRowActions>(
+    () => ({
+      prefetch: (msg) => rowCallbacksRef.current.onPrefetchEmail?.(msg),
+      select: (msg) => rowCallbacksRef.current.onSelectEmail(msg),
+      toggleStarred: (id, currentStarred) =>
+        rowCallbacksRef.current.onToggleStarred(id, currentStarred),
+      markRead: (id) => rowCallbacksRef.current.onMarkRead(id),
+      markUnread: (id) => rowCallbacksRef.current.onMarkUnread(id),
+      delete: (id) => rowCallbacksRef.current.onDelete(id),
+      openAttachment: (msg, attachment) =>
+        rowCallbacksRef.current.onOpenAttachment?.(msg, attachment),
+      reply: (msg) => rowCallbacksRef.current.onReply?.(msg),
+      notSpam: (id) => rowCallbacksRef.current.onNotSpam?.(id)
+    }),
+    []
+  )
 
   // Gmail category for inbox tabs (shared rules with the background notifier)
   const classifyEmail = useCallback((msg: EmailMessage): EmailCategory => {
@@ -302,8 +648,6 @@ export const EmailList: React.FC<EmailListProps> = ({
       autoFillCountRef.current = 0
     }
   }, [onLoadMore, pageMessages.length, filteredMessages.length, page, pageSize, hasMore, loadingMore, loading])
-
-  const formatDate = (dateStr: string, timestamp: number) => formatListDate(timestamp, locale)
 
   return (
     <div className="flex-1 min-w-0 flex flex-col bg-card overflow-hidden select-none">
@@ -533,243 +877,30 @@ export const EmailList: React.FC<EmailListProps> = ({
             const isSelected = selectedEmailId === msg.id || thread.messages.some((m) => m.id === selectedEmailId)
             const isChecked = selectedIds.has(msg.id)
             const showRecipients = shouldShowRecipients(activeFolder, activeFolderRole, msg, folders)
+            const isDraft =
+              isDraftMessage(msg, folders) || isKnownDraftMessage(msg.accountId || '', msg.messageId)
 
             return (
-              <div
+              <EmailListRow
                 key={msg.id}
-                onMouseEnter={() => onPrefetchEmail?.(msg)}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  setContextMenu({ x: e.clientX, y: e.clientY, msg })
-                }}
-                className={`group flex items-start gap-2 sm:gap-3 px-3 sm:px-4 py-2 text-xs transition-colors relative flex-nowrap min-w-0 overflow-hidden ${
-                  isSelected
-                    ? 'bg-info/10 border-l-2 border-l-info'
-                    : isChecked
-                      ? 'bg-input/60'
-                      : msg.read
-                        ? 'bg-card hover:bg-input/30 text-text-muted'
-                        : 'bg-input/20 hover:bg-input/40 text-text font-semibold'
-                }`}
-              >
-                {/* Full-row keyboard activation as a stretched real button
-                    below the row content; interactive controls sit above it. */}
-                <button
-                  type="button"
-                  onClick={() => onSelectEmail(msg)}
-                  aria-label={t('list.openEmail', { subject: msg.subject || t('list.noSubject') })}
-                  className="absolute inset-0 z-0 w-full h-full cursor-pointer rounded-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-info"
-                />
-                {/* Left check & star */}
-                <div className="relative z-10 flex items-center gap-1.5 sm:gap-2 shrink-0 pointer-events-none">
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={(e) => toggleSelectOne(msg.id, e.target.checked)}
-                    aria-label={t('list.selectEmail', { subject: msg.subject || t('list.noSubject') })}
-                    className="pointer-events-auto rounded border-border cursor-pointer accent-info focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
-                  />
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onToggleStarred(msg.id, msg.starred)
-                    }}
-                    className="pointer-events-auto p-0.5 rounded hover:bg-input text-text-muted hover:text-highlight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
-                    title={msg.starred ? t('list.unfavorite') : t('list.favorite')}
-                    aria-label={msg.starred ? t('list.unfavorite') : t('list.favorite')}
-                  >
-                    {msg.starred ? (
-                      <StarSolid className={`w-4 h-4 ${starredToneClass(msg.starred)}`} />
-                    ) : (
-                      <StarOutline className="w-4 h-4 opacity-40 hover:opacity-100" />
-                    )}
-                  </button>
-                </div>
-
-                {/* Sender or recipients */}
-                {showRecipients ? (
-                  <div
-                    className="relative z-10 w-28 sm:w-40 md:w-48 shrink-0 truncate pointer-events-none"
-                    title={(msg.to || []).map((r) => (r.name ? `${r.name} <${r.address}>` : r.address)).join(', ')}
-                  >
-                    <span className="truncate text-text-muted font-normal">
-                      {t('list.sentTo')} {formatSentRecipients(msg.to) || msg.from.name || msg.from.address}
-                    </span>
-                  </div>
-                ) : (
-                <div className="relative z-10 w-28 sm:w-40 md:w-48 shrink-0 flex items-center gap-2 truncate pointer-events-none">
-                  <EmailAvatar name={msg.from.name} address={msg.from.address} size="sm" />
-                  {(isDraftMessage(msg, folders) || isKnownDraftMessage(msg.accountId || '', msg.messageId)) && (
-                    <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-error">
-                      {t('list.draftBadge')}
-                    </span>
-                  )}
-                  <span className={`truncate ${msg.read ? 'text-text-muted font-normal' : 'text-text font-bold'}`}>
-                    {msg.from.name || msg.from.address}
-                  </span>
-                  {thread.count > 1 && (
-                    <span className="shrink-0 text-[11px] font-medium text-text-muted">
-                      ({thread.count})
-                    </span>
-                  )}
-                </div>
-                )}
-
-                {/* Subject, snippet and attachment chips */}
-                <div className="relative z-10 flex-1 min-w-0 flex flex-col gap-0.5 pointer-events-none">
-                  <div className="flex items-center gap-2 min-w-0 overflow-hidden whitespace-nowrap">
-                    <span className={`truncate shrink-0 max-w-[50%] sm:max-w-[60%] md:max-w-none ${msg.read ? 'text-text/80 font-normal' : 'text-text font-bold'}`}>
-                      {msg.subject || t('list.noSubject')}
-                    </span>
-                    {msg.snippet && (
-                      <span className="text-text-muted font-normal truncate hidden lg:inline min-w-0 flex-1">
-                        — {msg.snippet}
-                      </span>
-                    )}
-                  </div>
-
-                  {msg.attachments && msg.attachments.length > 0 && (() => {
-                    const firstAtt = msg.attachments![0]
-                    return (
-                      <div className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap min-w-0">
-                        <span className="pointer-events-auto relative inline-flex min-w-0">
-                          <AttachmentBadge
-                            attachment={firstAtt}
-                            variant="chip"
-                            messageId={msg.id}
-                            folder={msg.folder}
-                            className="max-w-[120px] sm:max-w-[150px] py-0.5 px-2 text-[10px]"
-                            onOpen={onOpenAttachment ? () => onOpenAttachment(msg, firstAtt) : undefined}
-                          />
-                        </span>
-                        {msg.attachments!.length > 1 && (
-                          <span
-                            className="text-[10px] text-text-muted px-1.5 py-0.5 rounded-full border border-border/70 bg-input/40 select-none shrink-0"
-                            title={t('list.attachmentsTitle', { count: msg.attachments!.length })}
-                          >
-                            +{msg.attachments!.length - 1}
-                          </span>
-                        )}
-                      </div>
-                    )
-                  })()}
-                </div>
-
-                {/* Right: Clip, Date or Hover Actions */}
-                <div className="relative z-10 shrink-0 flex items-center gap-2 ml-auto text-right whitespace-nowrap pointer-events-none">
-                  {(msg.hasAttachments || (msg.attachments && msg.attachments.length > 0)) && (
-                    <PaperClipIcon className="w-3.5 h-3.5 text-text-muted shrink-0" title={t('list.hasAttachments')} />
-                  )}
-
-                  {/* Action buttons on hover/focus-within */}
-                  <div className="hidden group-hover:flex group-focus-within:flex items-center gap-1 pointer-events-auto">
-                    {onReply && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onReply(msg)
-                        }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
-                        title={t('list.reply')}
-                        aria-label={t('list.reply')}
-                      >
-                        <ArrowUturnLeftIcon className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onToggleStarred(msg.id, msg.starred)
-                      }}
-                      className="p-1 rounded hover:bg-input text-text-muted hover:text-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
-                      title={msg.starred ? t('list.unfavorite') : t('list.favorite')}
-                      aria-label={msg.starred ? t('list.unfavorite') : t('list.favorite')}
-                    >
-                      {msg.starred ? (
-                        <StarSolid className={`w-3.5 h-3.5 ${starredToneClass(msg.starred)}`} />
-                      ) : (
-                        <StarOutline className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                    {onMove && moveTargets.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setMoveMenu({ x: e.clientX, y: e.clientY, msg })
-                        }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
-                        title={t('list.move')}
-                        aria-label={t('list.move')}
-                      >
-                        <FolderIcon className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    {showingSpam && onNotSpam && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onNotSpam(msg.id)
-                        }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-success focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
-                        title={t('list.notSpam')}
-                        aria-label={t('list.notSpam')}
-                      >
-                        <CheckCircleIcon className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    {msg.read ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onMarkUnread(msg.id)
-                        }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
-                        title={t('list.markUnread')}
-                        aria-label={t('list.markUnread')}
-                      >
-                        <EnvelopeIcon className="w-3.5 h-3.5" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onMarkRead(msg.id)
-                        }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
-                        title={t('list.markRead')}
-                        aria-label={t('list.markRead')}
-                      >
-                        <EnvelopeOpenIcon className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onDelete(msg.id)
-                      }}
-                      className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
-                      title={t('list.delete')}
-                      aria-label={t('list.delete')}
-                    >
-                      <TrashIcon className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {/* Date badge */}
-                  <span className="text-[11px] text-text-muted whitespace-nowrap font-mono group-hover:hidden group-focus-within:hidden sm:group-hover:inline sm:group-focus-within:inline">
-                    {formatDate(msg.date, msg.timestamp)}
-                  </span>
-                </div>
-              </div>
+                msg={msg}
+                threadCount={thread.count}
+                isSelected={isSelected}
+                isChecked={isChecked}
+                showRecipients={showRecipients}
+                isDraft={isDraft}
+                showingSpam={showingSpam}
+                canMove={Boolean(onMove) && moveTargets.length > 0}
+                canReply={Boolean(onReply)}
+                canOpenAttachment={Boolean(onOpenAttachment)}
+                canNotSpam={showingSpam && Boolean(onNotSpam)}
+                locale={locale}
+                t={t}
+                actions={rowActions}
+                onSelectOne={toggleSelectOne}
+                onContextMenu={setContextMenu}
+                onOpenMoveMenu={setMoveMenu}
+              />
             )
           })
         )}

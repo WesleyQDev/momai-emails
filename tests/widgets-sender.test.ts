@@ -34,6 +34,7 @@ describe('fetchUnreadWidgetEmails', () => {
     expect(result.rows).toHaveLength(3)
     expect(result.total).toBe(42)
     expect(result.rows[0].from).toBe('Sender 1')
+    expect('date' in result.rows[0]).toBe(false)
     expect(emailApi.listEmails).toHaveBeenCalledWith('INBOX', 'acc_1', 3, true, 0, false)
   })
 

@@ -91,4 +91,11 @@ describe('emailApi command boundary (SV-03)', () => {
 
     expect(res).toEqual({ ok: true, messageId: '<sent@example.com>' })
   })
+
+  it('does not expose unused dead command wrappers (UI-33)', () => {
+    expect('testAccount' in emailApi).toBe(false)
+    expect('replyEmail' in emailApi).toBe(false)
+    expect('forwardEmail' in emailApi).toBe(false)
+    expect('removeAvatar' in emailApi).toBe(false)
+  })
 })

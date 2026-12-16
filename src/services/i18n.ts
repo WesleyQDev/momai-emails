@@ -17,6 +17,12 @@ export type ExtensionLocale = 'pt-BR' | 'en-US' | 'es' | 'de' | 'fr' | 'it'
 
 type Dictionary = Record<string, string>
 
+// Host contract limitation (UI-27): locale APIs (`translate`, category/folder
+// formatting, `useExtensionLocale`) are synchronous during first render and
+// inside `onLocaleChange` callbacks, and the host exposes no synchronous
+// locale preload. Splitting the six dictionaries into async chunks would
+// either block startup on a top-level await or return raw keys until the
+// chunk arrives; keep them static until the host supports async locale loading.
 const DICTIONARIES: Record<ExtensionLocale, Dictionary> = {
   'pt-BR': ptBRDict as Dictionary,
   'en-US': enUSDict as Dictionary,

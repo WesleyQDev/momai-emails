@@ -125,6 +125,12 @@ const options = {
   entryPoints: entries.map((e) => ({ in: e.in, out: e.out })),
   bundle: true,
   format: 'esm',
+  // Emit lazily imported modules (pdf preview / pdfjs-dist) as separate
+  // chunks instead of inlining them into every entry bundle. The host serves
+  // extension dist files (static server / Vite plugin) so relative chunk
+  // imports resolve in both Symlink and Store modes.
+  splitting: true,
+  chunkNames: 'chunk-[name]-[hash]',
   jsx: 'automatic',
   jsxImportSource: 'react',
   target: 'es2022',
