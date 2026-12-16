@@ -1,38 +1,26 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import type {
+  AccountManagerModule,
+  EmailClientTestApi,
+  FakeKeychainOptions
+} from './helpers/worker-test-types'
+import { createFakeHostStorage, type FakeHostStorage } from './helpers/fake-storage'
+import { deferred } from './helpers/async'
 
-const { AccountManager } = require('../account-manager.ts')
-const emailClient = require('../email-client.ts')
-const { installFakeKeychain, encryptLegacyForTest } = require('./helpers/fake-keychain.ts')
-
-function memoryStorage() {
-  const map = new Map<string, any>()
-  return {
-    map,
-    async get(key: string) {
-      return map.has(key) ? map.get(key) : null
-    },
-    async set(key: string, value: any) {
-      map.set(key, value)
-    },
-    async delete(key: string) {
-      map.delete(key)
-    }
-  }
+const { AccountManager } = require('../account-manager.ts') as AccountManagerModule
+const emailClient = require('../email-client.ts') as EmailClientTestApi
+const { installFakeKeychain, encryptLegacyForTest } = require('./helpers/fake-keychain.ts') as {
+  installFakeKeychain: (options?: FakeKeychainOptions) => () => void
+  encryptLegacyForTest: (plain: string) => string
 }
 
-function decodeFakeStored(value: unknown): any {
+function decodeFakeStored<T>(value: unknown): T {
   const raw = String(value || '')
   expect(raw.startsWith('ss:')).toBe(true)
-  return JSON.parse(Buffer.from(raw.slice(3), 'base64').toString('utf8'))
-}
-
-const originalEmailClient = {
-  testAccountConnection: emailClient.testAccountConnection,
-  getMailboxStatus: emailClient.getMailboxStatus,
-  fetchMessages: emailClient.fetchMessages
+  return JSON.parse(Buffer.from(raw.slice(3), 'base64').toString('utf8')) as T
 }
 
 const TEST_IMAP = { host: 'imap.example.com', port: 993, secure: true }
@@ -42,23 +30,21 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
   let tmpDir: string
   let restoreKeychain: (() => void) | null = null
 
-  function useFakeKeychain(options?: any): void {
+  function useFakeKeychain(options?: FakeKeychainOptions): void {
     restoreKeychain = installFakeKeychain(options)
   }
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'momai-emails-persist-'))
-    emailClient.testAccountConnection = async () => ({ ok: true })
-    emailClient.getMailboxStatus = async () => ({ ok: false, error: 'offline in test' })
-    emailClient.fetchMessages = async () => ({ messages: [] })
+    vi.spyOn(emailClient, 'testAccountConnection').mockResolvedValue({ ok: true })
+    vi.spyOn(emailClient, 'getMailboxStatus').mockResolvedValue({ ok: false, error: 'offline in test' })
+    vi.spyOn(emailClient, 'fetchMessages').mockResolvedValue({ messages: [] })
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     restoreKeychain?.()
     restoreKeychain = null
-    emailClient.testAccountConnection = originalEmailClient.testAccountConnection
-    emailClient.getMailboxStatus = originalEmailClient.getMailboxStatus
-    emailClient.fetchMessages = originalEmailClient.fetchMessages
     emailClient.setDiagnosticSink(null)
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -68,8 +54,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
   // BE-04
   it('does not mark accounts loaded on decrypt failure and refuses to overwrite stored accounts', async () => {
     useFakeKeychain({ rejectDecrypt: () => true })
-    const storage = memoryStorage()
-    storage.map.set('accounts', 'ss:existing-ciphertext')
+    const storage = createFakeHostStorage({ accounts: 'ss:existing-ciphertext' })
     const manager = new AccountManager(tmpDir, { storage, avatarFetcher: null })
 
     expect(await manager.ensureAccountsLoaded()).toBe(false)
@@ -85,20 +70,21 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
 
   it('waits for the in-flight boot load and preserves existing persisted accounts on add', async () => {
     useFakeKeychain()
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const seed = new AccountManager(tmpDir, { storage, avatarFetcher: null })
     const seeded = await seed.addOrUpdateAccount({ email: 'old@example.com', password: 'oldpass', imap: TEST_IMAP, smtp: TEST_SMTP })
     expect(seeded.ok).toBe(true)
     expect(seeded.persisted).toBe(true)
 
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const slowStorage = {
+    const loadStarted = deferred()
+    const releaseLoad = deferred()
+    const slowStorage: FakeHostStorage = {
       map: storage.map,
       async get(key: string) {
-        if (key === 'accounts') await gate
+        if (key === 'accounts') {
+          loadStarted.resolve()
+          await releaseLoad.promise
+        }
         return storage.get(key)
       },
       set: storage.set,
@@ -106,33 +92,21 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
     }
     const manager = new AccountManager(tmpDir, { storage: slowStorage, avatarFetcher: null })
     const addPromise = manager.addOrUpdateAccount({ email: 'new@example.com', password: 'newpass', imap: TEST_IMAP, smtp: TEST_SMTP })
-    await Promise.resolve()
-    release()
+    await loadStarted.promise
+    releaseLoad.resolve()
     const res = await addPromise
     expect(res.ok).toBe(true)
     expect(res.persisted).toBe(true)
 
-    const emails = manager.getPublicAccounts().map((acc: any) => acc.email).sort()
+    const emails = manager.getPublicAccounts().map((acc) => acc.email).sort()
     expect(emails).toEqual(['new@example.com', 'old@example.com'])
-    const stored = decodeFakeStored(storage.map.get('accounts'))
-    expect(stored.map((acc: any) => acc.email).sort()).toEqual(['new@example.com', 'old@example.com'])
-  })
-
-  it('confirms an empty storage as loaded so accounts can be created normally', async () => {
-    useFakeKeychain()
-    const storage = memoryStorage()
-    const manager = new AccountManager(tmpDir, { storage, avatarFetcher: null })
-    expect(await manager.ensureAccountsLoaded()).toBe(true)
-    expect(manager.isAccountsLoaded()).toBe(true)
-    const res = await manager.addOrUpdateAccount({ email: 'first@example.com', password: 'pw', imap: TEST_IMAP, smtp: TEST_SMTP })
-    expect(res.ok).toBe(true)
-    expect(res.persisted).toBe(true)
-    expect(manager.getPublicAccounts()).toHaveLength(1)
+    const stored = decodeFakeStored<Array<{ email: string }>>(storage.map.get('accounts'))
+    expect(stored.map((acc) => acc.email).sort()).toEqual(['new@example.com', 'old@example.com'])
   })
 
   // BE-05
   it('removes legacy notify-prefs and avatar files after host storage migration', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const manager = new AccountManager(tmpDir, { storage, avatarFetcher: null })
     const prefsFile = path.join(tmpDir, 'notify-prefs.json')
     fs.writeFileSync(prefsFile, JSON.stringify({ primaryOnly: false, unreadWindowHours: 24 }), 'utf8')
@@ -151,7 +125,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
   })
 
   it('removeAvatar writes a tombstone, deletes the legacy file and prevents resurrection', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const avatar = `data:image/jpeg;base64,${'A'.repeat(20_000)}`
     const legacyFile = path.join(tmpDir, 'avatar_acc_1.txt')
     fs.writeFileSync(legacyFile, avatar, 'utf8')
@@ -171,7 +145,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
 
   it('persists explicit empty removals so removed accounts and forgotten passwords cannot resurrect', async () => {
     useFakeKeychain()
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const legacyAccounts = path.join(tmpDir, 'accounts.json.enc')
     const legacyPasswords = path.join(tmpDir, 'remembered-passwords.json.enc')
     fs.writeFileSync(
@@ -196,9 +170,9 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
     expect(fs.existsSync(legacyPasswords)).toBe(false)
 
     expect(await manager.removeAccount('acc_remove')).toBe(true)
-    expect(decodeFakeStored(storage.map.get('accounts'))).toEqual([])
+    expect(decodeFakeStored<unknown[]>(storage.map.get('accounts'))).toEqual([])
     expect(await manager.forgetRememberedPassword('user@gmail.com')).toBe(true)
-    expect(decodeFakeStored(storage.map.get('remembered-passwords'))).toEqual({})
+    expect(decodeFakeStored<Record<string, unknown>>(storage.map.get('remembered-passwords'))).toEqual({})
 
     const fresh = new AccountManager(tmpDir, { storage, avatarFetcher: null })
     expect(await fresh.ensureAccountsLoaded()).toBe(true)
@@ -208,7 +182,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
 
   // BE-10
   it('reports persistence failure on add without leaving an in-memory-only account', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const manager = new AccountManager(tmpDir, { storage, avatarFetcher: null })
     const res = await manager.addOrUpdateAccount({ email: 'nosave@example.com', password: 'pw', imap: TEST_IMAP, smtp: TEST_SMTP })
     expect(res.ok).toBe(false)
@@ -219,7 +193,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
   })
 
   it('throws when notification prefs cannot be persisted instead of reporting success', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     storage.set = async () => {
       throw new Error('disk full')
     }
@@ -229,7 +203,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
   })
 
   it('keeps account/password state unchanged when persistence fails on mutators', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     const manager = new AccountManager(tmpDir, { storage, avatarFetcher: null })
     expect(await manager.ensureAccountsLoaded()).toBe(true)
     manager.accounts.set('acc_a', { id: 'acc_a', email: 'a@example.com', active: true })
@@ -248,14 +222,14 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
   })
 
   it('keeps avatar memory consistent when avatar storage writes fail', async () => {
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     let failWrites = false
-    const wrapped = {
+    const wrapped: FakeHostStorage = {
       map: storage.map,
       async get(key: string) {
         return storage.get(key)
       },
-      async set(key: string, value: any) {
+      async set(key: string, value: unknown) {
         if (failWrites) throw new Error('storage down')
         return storage.set(key, value)
       },
@@ -278,7 +252,7 @@ describe('AccountManager persistence integrity (BE-04, BE-05, BE-10, BE-20)', ()
   it('logs storage read failures through the diagnostic sink instead of masking them as empty', async () => {
     const logs: string[] = []
     emailClient.setDiagnosticSink((message: string) => logs.push(message))
-    const storage = memoryStorage()
+    const storage = createFakeHostStorage()
     storage.get = async () => {
       throw new Error('ipc denied')
     }

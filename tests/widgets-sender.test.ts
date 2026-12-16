@@ -7,7 +7,27 @@ vi.mock('../src/services/api', () => ({
 }))
 
 import { emailApi } from '../src/services/api'
+import type { EmailMessage } from '../src/services/types'
 import { fetchUnreadWidgetEmails, formatWidgetSender } from '../src/widgets/services/emailWidgets'
+
+const listEmailsMock = vi.mocked(emailApi.listEmails)
+
+function makeMessage(index: number): EmailMessage {
+  return {
+    id: String(index),
+    uid: index,
+    messageId: `<${index}@example.com>`,
+    folder: 'INBOX',
+    subject: `Subject ${index}`,
+    from: { name: `Sender ${index}`, address: `s${index}@example.com` },
+    to: [{ name: 'Me', address: 'me@example.com' }],
+    date: '2026-10-06T10:00:00.000Z',
+    timestamp: 1,
+    read: false,
+    starred: false,
+    snippet: 'preview'
+  }
+}
 
 describe('widget sender formatting', () => {
   it('renders the sender name or address instead of [object Object]', () => {
@@ -20,14 +40,8 @@ describe('widget sender formatting', () => {
 
 describe('fetchUnreadWidgetEmails', () => {
   it('honors the requested limit and reports the server total', async () => {
-    const messages = Array.from({ length: 5 }, (_, index) => ({
-      id: String(index + 1),
-      from: { name: `Sender ${index + 1}`, address: `s${index + 1}@example.com` },
-      subject: `Subject ${index + 1}`,
-      snippet: 'preview',
-      date: '2026-10-06T10:00:00.000Z'
-    }))
-    ;(emailApi.listEmails as any).mockResolvedValue({ ok: true, messages, total: 42 })
+    const messages = Array.from({ length: 5 }, (_, index) => makeMessage(index + 1))
+    listEmailsMock.mockResolvedValue({ ok: true, messages, folder: 'INBOX', total: 42 })
 
     const result = await fetchUnreadWidgetEmails('acc_1', 'INBOX', 3)
 
@@ -39,22 +53,23 @@ describe('fetchUnreadWidgetEmails', () => {
   })
 
   it('surfaces { ok: false } backend responses as errors instead of an empty inbox', async () => {
-    ;(emailApi.listEmails as any).mockResolvedValue({ ok: false, error: 'Nenhuma conta de e-mail encontrada.' })
+    listEmailsMock.mockResolvedValue({ ok: false, error: 'Nenhuma conta de e-mail encontrada.' })
 
     await expect(fetchUnreadWidgetEmails('acc_1', 'INBOX', 5)).rejects.toThrow(
       'Nenhuma conta de e-mail encontrada.'
     )
 
-    ;(emailApi.listEmails as any).mockResolvedValue({ ok: false })
+    listEmailsMock.mockResolvedValue({ ok: false })
     await expect(fetchUnreadWidgetEmails('acc_1', 'INBOX', 5)).rejects.toThrow()
   })
 
   it('uses localized sender and subject fallbacks for missing fields', async () => {
-    ;(emailApi.listEmails as any).mockResolvedValue({
+    const malformed = {
       ok: true,
       total: 1,
       messages: [{ id: '1', from: null, subject: null, snippet: '' }]
-    })
+    } as unknown as Awaited<ReturnType<typeof emailApi.listEmails>>
+    listEmailsMock.mockResolvedValue(malformed)
 
     const result = await fetchUnreadWidgetEmails('acc_1', 'INBOX', 5, {
       sender: 'Desconhecido',

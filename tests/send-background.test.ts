@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { closeAndSendInBackground } from '../src/services/send'
+import { waitUntil } from './helpers/async'
 
 describe('background send (composer closes immediately)', () => {
   it('closes synchronously without waiting for the send to finish', async () => {
@@ -29,9 +30,7 @@ describe('background send (composer closes immediately)', () => {
     const onClose = vi.fn()
     closeAndSendInBackground(onClose, () => Promise.reject(new Error('offline')), onError)
     expect(onClose).toHaveBeenCalledTimes(1)
-    await Promise.resolve()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(onError).toHaveBeenCalledTimes(1)
+    await waitUntil(() => expect(onError).toHaveBeenCalledTimes(1))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -40,9 +39,7 @@ describe('background send (composer closes immediately)', () => {
     const onClose = vi.fn()
     closeAndSendInBackground(onClose, () => Promise.resolve({ ok: true }), undefined, onSuccess)
     expect(onClose).toHaveBeenCalledTimes(1)
-    await Promise.resolve()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(onSuccess).toHaveBeenCalledTimes(1)
+    await waitUntil(() => expect(onSuccess).toHaveBeenCalledTimes(1))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

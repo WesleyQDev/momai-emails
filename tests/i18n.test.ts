@@ -74,4 +74,48 @@ describe('i18n dictionaries and helpers (UI-22, UI-23)', () => {
     const esYahoo = getLocalizedProviders('es').yahoo
     expect(esYahoo.description).not.toBe(getLocalizedProvider('yahoo', 'pt-BR').description)
   })
+
+  it('normalizes case, whitespace and regional variants of every supported locale', () => {
+    expect(normalizeLocale(null)).toBe('pt-BR')
+    expect(normalizeLocale('')).toBe('pt-BR')
+    expect(normalizeLocale('   ')).toBe('pt-BR')
+    expect(normalizeLocale(' pt-BR ')).toBe('pt-BR')
+    expect(normalizeLocale('en-US')).toBe('en-US')
+    expect(normalizeLocale('EN_us')).toBe('en-US')
+    expect(normalizeLocale('pt-PT')).toBe('pt-BR')
+    expect(normalizeLocale('en-GB')).toBe('en-US')
+    expect(normalizeLocale('es-MX')).toBe('es')
+    expect(normalizeLocale('de-AT')).toBe('de')
+    expect(normalizeLocale('fr-CA')).toBe('fr')
+    expect(normalizeLocale('it_CH')).toBe('it')
+    expect(normalizeLocale('ja-JP')).toBe('pt-BR')
+  })
+
+  it('interpolates every placeholder and falls back through pt-BR then the raw key', () => {
+    expect(translate('en-US', 'list.counterRange', { start: 1, end: 25, total: '1,234' })).toBe(
+      '1–25 of 1,234'
+    )
+    expect(translate('pt-BR', 'list.selected', { count: 3 })).toBe('3 selecionado(s)')
+    expect(translate('es', 'share.success.message', { to: 'ana@example.com' })).toContain(
+      'ana@example.com'
+    )
+    // Unknown locale falls back to the default dictionary before warning.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(translate('xx' as 'en-US', 'folders.inbox')).toBe('Caixa de Entrada')
+    expect(warn).not.toHaveBeenCalled()
+    // Missing everywhere returns the key and warns once per locale/key.
+    const uniqueKey = 'test.missing.fallback.chain.key'
+    expect(translate('de', uniqueKey)).toBe(uniqueKey)
+    expect(translate('de', uniqueKey)).toBe(uniqueKey)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('formats folder names by role fallback and keeps custom names untouched', () => {
+    expect(formatFolderName('', 'inbox', 'en-US')).toBe('')
+    expect(formatFolderName('[Gmail]/Lixeira', undefined, 'en-US')).toBe('Trash')
+    expect(formatFolderName('Projeto X', 'inbox', 'en-US')).toBe('Inbox')
+    expect(formatFolderName('Projeto X', undefined, 'en-US')).toBe('Projeto X')
+    expect(formatFolderName('CustomFolder', 'sent', 'de')).toBe(translate('de', 'folders.sent'))
+    expect(getCategoryInfo('', 'en-US')).toEqual({ label: '', description: '' })
+  })
 })

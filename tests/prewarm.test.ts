@@ -6,6 +6,25 @@ import {
   FolderPrewarmer
 } from '../src/services/prewarm'
 import type { EmailFolder, EmailMessage } from '../src/services/types'
+import { flushMicrotasks, waitUntil } from './helpers/async'
+
+function makeEmail(id: string, overrides: Partial<EmailMessage> = {}): EmailMessage {
+  return {
+    id,
+    uid: Number(id) || 0,
+    messageId: `<${id}@example.com>`,
+    folder: 'INBOX',
+    subject: `Subject ${id}`,
+    from: { name: 'Sender', address: 'sender@example.com' },
+    to: [{ name: 'Me', address: 'me@example.com' }],
+    date: '2026-01-01T00:00:00.000Z',
+    timestamp: 1,
+    read: false,
+    starred: false,
+    snippet: '',
+    ...overrides
+  }
+}
 
 describe('Folder pre-warming service', () => {
   it('assigns correct priority weights based on folder role and name', () => {
@@ -41,7 +60,7 @@ describe('Folder pre-warming service', () => {
     ]
 
     const fakeFetch = vi.fn(async (folderPath: string) => {
-      return { ok: true, messages: [{ id: '1', folder: folderPath, subject: 'Test' } as any] }
+      return { ok: true, messages: [makeEmail('1', { folder: folderPath, subject: 'Test' })] }
     })
 
     const cachedSet = new Set<string>()
@@ -52,17 +71,17 @@ describe('Folder pre-warming service', () => {
       throttleMs: 10,
       isCached: (folderPath) => cachedSet.has(folderPath),
       fetchEmails: fakeFetch,
-      onFolderLoaded: (folderPath, accId, messages) => {
+      onFolderLoaded: (folderPath, _accId, _messages) => {
         loadedFolders.push(folderPath)
         cachedSet.add(folderPath)
       }
     })
 
-    await new Promise((r) => setTimeout(r, 60))
-
-    expect(loadedFolders).toContain('INBOX')
-    expect(loadedFolders).toContain('Sent')
-    expect(fakeFetch).toHaveBeenCalledTimes(2)
+    await waitUntil(() => {
+      expect(loadedFolders).toEqual(['INBOX', 'Sent'])
+      expect(fakeFetch).toHaveBeenCalledTimes(2)
+      expect(prewarmer.isActive()).toBe(false)
+    })
   })
 
   it('stops immediately when cancelled or when account changes', async () => {
@@ -74,7 +93,7 @@ describe('Folder pre-warming service', () => {
       { path: 'Sent', name: 'Sent', role: 'sent', unreadCount: 0, totalCount: 5 }
     ]
 
-    const fakeFetch = vi.fn(async (folderPath: string) => {
+    const fakeFetch = vi.fn(async (_folderPath: string) => {
       return { ok: true, messages: [] }
     })
 
@@ -91,21 +110,22 @@ describe('Folder pre-warming service', () => {
 
     // Stop immediately before Sent is processed
     prewarmer.stop()
-    await new Promise((r) => setTimeout(r, 80))
+    await flushMicrotasks(8)
 
     expect(prewarmer.isActive()).toBe(false)
+    expect(loadedFolders).toEqual([])
   })
 
   it('adds a moved message to the destination cache instantly without duplicates', () => {
     const existing = [
-      { id: '1', folder: 'Archive', subject: 'First' },
-      { id: '2', folder: 'Archive', subject: 'Second' }
-    ] as any
-    const moved = { id: '3', folder: 'Archive', subject: 'Moved' } as any
+      makeEmail('1', { folder: 'Archive', subject: 'First' }),
+      makeEmail('2', { folder: 'Archive', subject: 'Second' })
+    ]
+    const moved = makeEmail('3', { folder: 'Archive', subject: 'Moved' })
     const merged = mergeFolderMessages(existing, [moved])
-    expect(merged.map((m: any) => m.id)).toEqual(['3', '1', '2'])
+    expect(merged.map((m) => m.id)).toEqual(['3', '1', '2'])
 
     const duplicate = mergeFolderMessages(merged, [moved])
-    expect(duplicate.map((m: any) => m.id)).toEqual(['3', '1', '2'])
+    expect(duplicate.map((m) => m.id)).toEqual(['3', '1', '2'])
   })
 })
