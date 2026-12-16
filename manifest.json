@@ -1474,6 +1474,7 @@
   "tools": [
     {
       "name": "list_accounts",
+      "permission": "allow",
       "label": "Listar Contas de E-mail",
       "description": "Lista todas as contas de e-mail cadastradas e seu status atual (sem expor senhas).",
       "parameters": {
@@ -1483,6 +1484,7 @@
     },
     {
       "name": "list_emails",
+      "permission": "allow",
       "label": "Listar E-mails",
       "description": "Lista as mensagens mais recentes da caixa de entrada ou de outra pasta IMAP informada.",
       "parameters": {
@@ -1531,6 +1533,7 @@
     },
     {
       "name": "read_email",
+      "permission": "allow",
       "label": "Ler E-mail",
       "description": "Obtém os detalhes e conteúdo de texto/HTML completo de um e-mail pelo seu UID/ID de mensagem.",
       "parameters": {
@@ -1565,6 +1568,7 @@
     },
     {
       "name": "open_attachment",
+      "permission": "allow",
       "label": "Abrir Anexo",
       "description": "Baixa e abre um documento anexado ao e-mail (PDF, Word, Excel, etc.) utilizando a ferramenta/aplicativo padrão do computador.",
       "parameters": {
@@ -1599,6 +1603,7 @@
     },
     {
       "name": "save_attachment",
+      "permission": "allow",
       "label": "Salvar Anexo Como...",
       "description": "Exibe o diálogo nativo para o usuário escolher a pasta e salvar o anexo do e-mail no computador.",
       "parameters": {
@@ -1633,6 +1638,7 @@
     },
     {
       "name": "get_attachment_preview",
+      "permission": "allow",
       "label": "Obter Prévia de Anexo",
       "description": "Gera ou obtém a miniatura/prévia em imagem de um documento anexo (ex: primeira página de PDF).",
       "parameters": {
@@ -1667,6 +1673,7 @@
     },
     {
       "name": "search_emails",
+      "permission": "allow",
       "label": "Pesquisar E-mails",
       "description": "Pesquisa e-mails no servidor IMAP por remetente, destinatário, assunto ou termo no corpo.",
       "parameters": {
@@ -1698,6 +1705,7 @@
     },
     {
       "name": "send_email",
+      "permission": "allow",
       "label": "Enviar E-mail",
       "description": "Envia um novo e-mail através do servidor SMTP configurado.",
       "parameters": {
@@ -1788,6 +1796,7 @@
     },
     {
       "name": "save_draft",
+      "permission": "allow",
       "label": "Salvar Rascunho",
       "description": "Salva o conteúdo atual do composer na pasta Rascunhos via IMAP APPEND.",
       "parameters": {
@@ -1885,6 +1894,7 @@
     },
     {
       "name": "reply_email",
+      "permission": "allow",
       "label": "Responder E-mail",
       "description": "Envia uma resposta a um e-mail existente, preservando as referências e histórico de conversa.",
       "parameters": {
@@ -1930,6 +1940,7 @@
     },
     {
       "name": "forward_email",
+      "permission": "allow",
       "label": "Encaminhar E-mail",
       "description": "Encaminha uma mensagem existente para um novo destinatário.",
       "parameters": {
@@ -1971,6 +1982,7 @@
     },
     {
       "name": "mark_as_read",
+      "permission": "allow",
       "label": "Marcar como Lido",
       "description": "Define a flag de lido (\\Seen) em um e-mail no servidor IMAP.",
       "parameters": {
@@ -2001,6 +2013,7 @@
     },
     {
       "name": "mark_as_unread",
+      "permission": "allow",
       "label": "Marcar como Não Lido",
       "description": "Remove a flag de lido de um e-mail no servidor IMAP.",
       "parameters": {
@@ -2031,6 +2044,7 @@
     },
     {
       "name": "delete_email",
+      "permission": "allow",
       "label": "Excluir E-mail",
       "description": "Move o e-mail para a lixeira ou aplica flag de exclusão no servidor IMAP.",
       "parameters": {
@@ -2061,6 +2075,7 @@
     },
     {
       "name": "move_email",
+      "permission": "allow",
       "label": "Mover E-mail",
       "description": "Move uma mensagem entre pastas no servidor IMAP.",
       "parameters": {
@@ -2098,6 +2113,7 @@
     },
     {
       "name": "add_account",
+      "permission": "allow",
       "label": "Adicionar conta",
       "description": "Cadastra uma nova conta SMTP/IMAP ou atualiza uma conta existente quando id é informado.",
       "parameters": {
@@ -2190,6 +2206,7 @@
     },
     {
       "name": "remove_account",
+      "permission": "allow",
       "label": "Remover conta",
       "description": "Remove uma conta de e-mail cadastrada.",
       "parameters": {
@@ -2211,6 +2228,7 @@
     },
     {
       "name": "set_active_account",
+      "permission": "allow",
       "label": "Definir conta ativa",
       "description": "Define qual conta é usada por padrão nas operações.",
       "parameters": {
@@ -2232,6 +2250,7 @@
     },
     {
       "name": "test_account",
+      "permission": "allow",
       "label": "Testar conta",
       "description": "Testa a conexão SMTP/IMAP de uma conta usando os presets do provedor quando imap/smtp não são informados por completo.",
       "parameters": {
@@ -2312,6 +2331,7 @@
     },
     {
       "name": "list_folders",
+      "permission": "allow",
       "label": "Listar pastas",
       "description": "Lista as pastas IMAP de uma conta.",
       "parameters": {
@@ -2326,6 +2346,7 @@
     },
     {
       "name": "toggle_starred",
+      "permission": "allow",
       "label": "Favoritar e-mail",
       "description": "Marca ou desmarca um e-mail como favorito.",
       "parameters": {
@@ -2360,6 +2381,86 @@
           }
         }
       }
+    },
+    {
+      "name": "forget_remembered_password",
+      "description": "Internal UI command (forget_remembered_password).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "get_avatar",
+      "description": "Internal UI command (get_avatar).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "get_notification_prefs",
+      "description": "Internal UI command (get_notification_prefs).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "get_remembered_password",
+      "description": "Internal UI command (get_remembered_password).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "remove_avatar",
+      "description": "Internal UI command (remove_avatar).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "set_avatar",
+      "description": "Internal UI command (set_avatar).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "set_notification_prefs",
+      "description": "Internal UI command (set_notification_prefs).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
+    },
+    {
+      "name": "sync",
+      "description": "Internal UI command (sync).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      },
+      "permission": "allow",
+      "uiOnly": true
     }
   ],
   "routes": [
