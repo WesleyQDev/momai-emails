@@ -26,7 +26,6 @@ function makeRow(overrides: Partial<WidgetEmail> = {}): WidgetEmail {
     from: 'Ada Lovelace',
     subject: 'Hello',
     snippet: 'Preview text',
-    date: '2026-10-06T10:00:00.000Z',
     ...overrides
   }
 }
