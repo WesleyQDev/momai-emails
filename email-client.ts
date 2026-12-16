@@ -86,6 +86,11 @@ function logInfo(message: string): void {
   console.log(`[momai-emails] ${message}`)
 }
 
+/** Emits a diagnostic through the sink configured by the worker (or stdout). */
+function logDiagnostic(message: string): void {
+  logInfo(message)
+}
+
 /** How long parsed-message and attachment caches are kept on disk. */
 const MESSAGE_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -2307,6 +2312,7 @@ module.exports = {
   getAttachmentsBaseDir,
   setAttachmentsBaseDir,
   setDiagnosticSink,
+  logDiagnostic,
   setMailboxArrivalListener,
   getMessageCacheDir,
   invalidateMessageCache,

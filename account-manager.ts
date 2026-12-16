@@ -7,13 +7,35 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const { encryptForStorage, decryptFromStorage } = require('./secure-storage-bridge.ts')
+const { encryptForStorage, decryptFromStorageDetailed } = require('./secure-storage-bridge.ts')
 const { PROVIDERS, detectProviderFromEmail } = require('./providers-data.ts')
 const emailClient = require('./email-client.ts')
 const connectionPolicy = require('./imap-connection-policy.ts')
 
 const MAX_REMOTE_AVATAR_BYTES = 75_000
 const AVATAR_FETCH_TIMEOUT_MS = 6_000
+// Explicit empty value written to host storage when an avatar is removed so
+// the legacy `avatar_<id>.txt` file can never be read back by mistake.
+const AVATAR_TOMBSTONE = ''
+
+let legacyMigrationLogged = false
+let legacyFallbackLogged = false
+
+function describeError(err: any): string {
+  return err?.message || String(err)
+}
+
+function logDiag(message: string): void {
+  try {
+    if (typeof emailClient.logDiagnostic === 'function') {
+      emailClient.logDiagnostic(message)
+      return
+    }
+  } catch (sinkErr: any) {
+    console.warn('[AccountManager] Diagnostic sink failed:', describeError(sinkErr))
+  }
+  console.log(`[momai-emails] ${message}`)
+}
 
 async function downloadAvatarDataUrl(
   url: string,
@@ -34,7 +56,8 @@ async function downloadAvatarDataUrl(
     const buf = Buffer.from(await res.arrayBuffer())
     if (buf.length === 0 || buf.length > MAX_REMOTE_AVATAR_BYTES) return null
     return `data:image/${subtype};base64,${buf.toString('base64')}`
-  } catch {
+  } catch (err: any) {
+    logDiag(`[AccountManager] Avatar download failed: ${describeError(err)}`)
     return null
   }
 }
@@ -103,7 +126,9 @@ async function fetchAccountAvatar(
         }
       }
     }
-  } catch {}
+  } catch (err: any) {
+    logDiag(`[AccountManager] GitHub avatar user lookup failed: ${describeError(err)}`)
+  }
 
   // 4. GitHub commit author lookup by exact author email
   try {
@@ -137,7 +162,9 @@ async function fetchAccountAvatar(
         }
       }
     }
-  } catch {}
+  } catch (err: any) {
+    logDiag(`[AccountManager] GitHub avatar commit lookup failed: ${describeError(err)}`)
+  }
 
   return null
 }
@@ -163,8 +190,9 @@ class AccountManager {
   private activeAccountId: string | null = null
   private pollInterval: any = null
   private immediateCheckTimer: any = null
-  private initialLoadPromise: Promise<void> | null = null
+  private initialLoadPromise: Promise<boolean> | null = null
   private accountsLoaded = false
+  private accountsLoadError: string | null = null
   private lastSeenUids: Map<string, number> = new Map()
   private seenUids: Map<string, Set<number>> = new Map()
   private unreadCounts: Map<string, number> = new Map()
@@ -217,27 +245,71 @@ class AccountManager {
     )
   }
 
+  /**
+   * Removes a legacy file after its data was migrated into host storage. If
+   * removal fails the file is overwritten with an empty tombstone so a later
+   * boot can never import stale accounts/passwords/preferences again.
+   */
+  private removeLegacyFile(legacyFile: string, label: string): boolean {
+    try {
+      if (!fs.existsSync(legacyFile)) return true
+      try {
+        fs.rmSync(legacyFile, { force: true })
+      } catch (rmErr: any) {
+        try {
+          fs.writeFileSync(legacyFile, '', 'utf8')
+        } catch (tombstoneErr: any) {
+          logDiag(
+            `[AccountManager] Failed to remove or tombstone legacy "${label}" file: ${describeError(rmErr)}; tombstone failed: ${describeError(tombstoneErr)}`
+          )
+          return false
+        }
+      }
+      return true
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to inspect legacy "${label}" file: ${describeError(err)}`)
+      return false
+    }
+  }
+
   private async readStoredText(key: string, legacyFile: string): Promise<string | null> {
     if (this.useHostStorage()) {
+      let stored: any
       try {
-        const stored = await this.injectedStorage!.get!(key)
-        if (typeof stored === 'string' && stored.length > 0) return stored
-        if (stored !== null && stored !== undefined && typeof stored !== 'string') {
-          return JSON.stringify(stored)
-        }
-      } catch {}
+        stored = await this.injectedStorage!.get!(key)
+      } catch (err: any) {
+        // Storage failure is not "no data": surface it so loaders can refuse
+        // to mark the account cache as loaded instead of showing zero accounts.
+        logDiag(`[AccountManager] Host storage read failed for "${key}": ${describeError(err)}`)
+        throw err
+      }
+      if (stored !== null && stored !== undefined) {
+        // Host storage is authoritative; clean up any legacy file left behind
+        // by older versions that imported without deleting it.
+        this.removeLegacyFile(legacyFile, key)
+        if (typeof stored === 'string') return stored.length > 0 ? stored : null
+        return JSON.stringify(stored)
+      }
       try {
-        if (fs.existsSync(legacyFile)) {
-          const raw = fs.readFileSync(legacyFile, 'utf8')
-          if (raw && raw.trim()) {
-            try {
-              await this.injectedStorage!.set!(key, raw)
-            } catch {}
-            return raw
-          }
+        if (!fs.existsSync(legacyFile)) return null
+        const raw = fs.readFileSync(legacyFile, 'utf8')
+        if (!raw || !raw.trim()) {
+          this.removeLegacyFile(legacyFile, key)
+          return null
         }
-      } catch {}
-      return null
+        try {
+          await this.injectedStorage!.set!(key, raw)
+          this.removeLegacyFile(legacyFile, key)
+        } catch (migrationErr: any) {
+          logDiag(
+            `[AccountManager] Failed to migrate legacy "${key}" into host storage: ${describeError(migrationErr)}`
+          )
+        }
+        return raw
+      } catch (readErr: any) {
+        logDiag(`[AccountManager] Failed to read legacy "${key}" file: ${describeError(readErr)}`)
+        throw readErr
+      }
     }
     return null
   }
@@ -252,20 +324,38 @@ class AccountManager {
 
   private async readStoredJson(key: string, legacyFile: string): Promise<any | null> {
     if (this.useHostStorage()) {
+      let stored: any
       try {
-        const stored = await this.injectedStorage!.get!(key)
-        if (stored !== null && stored !== undefined) return stored
-      } catch {}
+        stored = await this.injectedStorage!.get!(key)
+      } catch (err: any) {
+        logDiag(`[AccountManager] Host storage read failed for "${key}": ${describeError(err)}`)
+        throw err
+      }
+      if (stored !== null && stored !== undefined) {
+        this.removeLegacyFile(legacyFile, key)
+        return stored
+      }
       try {
-        if (fs.existsSync(legacyFile)) {
-          const parsed = JSON.parse(fs.readFileSync(legacyFile, 'utf8'))
-          try {
-            await this.injectedStorage!.set!(key, parsed)
-          } catch {}
-          return parsed
+        if (!fs.existsSync(legacyFile)) return null
+        const raw = fs.readFileSync(legacyFile, 'utf8')
+        if (!raw || !raw.trim()) {
+          this.removeLegacyFile(legacyFile, key)
+          return null
         }
-      } catch {}
-      return null
+        const parsed = JSON.parse(raw)
+        try {
+          await this.injectedStorage!.set!(key, parsed)
+          this.removeLegacyFile(legacyFile, key)
+        } catch (migrationErr: any) {
+          logDiag(
+            `[AccountManager] Failed to migrate legacy "${key}" into host storage: ${describeError(migrationErr)}`
+          )
+        }
+        return parsed
+      } catch (readErr: any) {
+        logDiag(`[AccountManager] Failed to import legacy "${key}" JSON: ${describeError(readErr)}`)
+        throw readErr
+      }
     }
     return null
   }
@@ -276,6 +366,39 @@ class AccountManager {
       return
     }
     fs.writeFileSync(legacyFile, JSON.stringify(value), 'utf8')
+  }
+
+  private async migrateLegacyEncryption(
+    key: string,
+    legacyFile: string,
+    detail: { plain: string | null; legacy: boolean; migratedCiphertext: string | null }
+  ): Promise<void> {
+    if (!detail.legacy || detail.plain === null) return
+    if (!detail.migratedCiphertext) {
+      if (!legacyFallbackLogged) {
+        legacyFallbackLogged = true
+        logDiag(
+          '[AccountManager] Legacy aes: credentials were read in fallback mode because the OS keychain is unavailable. The aes: format is deprecated and will be removed in a future release.'
+        )
+      }
+      return
+    }
+    try {
+      await this.writeStoredText(key, detail.migratedCiphertext, legacyFile)
+      if (this.useHostStorage()) this.removeLegacyFile(legacyFile, key)
+      if (!legacyMigrationLogged) {
+        legacyMigrationLogged = true
+        logDiag(
+          '[AccountManager] Legacy aes: credentials were migrated to the OS keychain. The aes: format is deprecated and will be removed in a future release.'
+        )
+      }
+    } catch (err: any) {
+      // The plaintext we already decrypted remains usable for this session;
+      // migration will be retried on the next load.
+      logDiag(
+        `[AccountManager] Failed to migrate legacy "${key}" credentials to the OS keychain: ${describeError(err)}`
+      )
+    }
   }
 
   public setOnNewEmail(callback: (event: { accountId: string; email: any; totalUnread: number }) => void) {
@@ -309,7 +432,9 @@ class AccountManager {
             unreadWindowHours: stored.unreadWindowHours === 24 ? 24 : 48
           }
         }
-      } catch {}
+      } catch (err: any) {
+        logDiag(`[AccountManager] Failed to read notification prefs from host storage: ${describeError(err)}`)
+      }
       return { primaryOnly: true, notificationsEnabled: true, notificationsAudioEnabled: true, unreadWindowHours: 48 }
     }
     try {
@@ -324,7 +449,9 @@ class AccountManager {
           unreadWindowHours: parsed.unreadWindowHours === 24 ? 24 : 48
         }
       }
-    } catch {}
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to read notification prefs: ${describeError(err)}`)
+    }
     return { primaryOnly: true, notificationsEnabled: true, notificationsAudioEnabled: true, unreadWindowHours: 48 }
   }
 
@@ -352,7 +479,10 @@ class AccountManager {
     }
     try {
       await this.writeStoredJson('notify-prefs', next, this.notifyPrefsFile)
-    } catch {}
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to persist notification prefs: ${describeError(err)}`)
+      throw new Error(`Não foi possível salvar as preferências de notificação: ${describeError(err)}`)
+    }
     return next
   }
 
@@ -404,34 +534,70 @@ class AccountManager {
     return this.accounts.has(safeAccountId)
   }
 
+  private removeLegacyAvatarFile(safeAccountId: string): void {
+    const legacyFile = this.legacyAvatarFilePath(safeAccountId)
+    if (legacyFile) this.removeLegacyFile(legacyFile, `avatar_${safeAccountId}`)
+  }
+
   private async readStoredAvatar(accountId: string): Promise<string | null> {
     const safeId = this.sanitizeAvatarAccountId(accountId)
     if (!safeId || !this.isKnownAvatarAccount(safeId)) return null
     if (this.avatars.has(safeId)) {
       return this.avatars.get(safeId)!
     }
-    try {
-      if (this.useHostStorage()) {
-        const stored = await this.injectedStorage!.get!(this.avatarStorageKey(safeId))
-        if (this.isSupportedAvatar(stored)) {
-          this.avatars.set(safeId, stored as string)
-          return stored as string
-        }
+    if (this.useHostStorage()) {
+      let stored: any
+      try {
+        stored = await this.injectedStorage!.get!(this.avatarStorageKey(safeId))
+      } catch (err: any) {
+        logDiag(`[AccountManager] Failed to read avatar for "${safeId}" from host storage: ${describeError(err)}`)
+        return null
       }
+      if (stored !== null && stored !== undefined) {
+        // Explicit tombstone (or corrupt value) suppresses any legacy file so
+        // a removed avatar cannot be resurrected after a storage reset.
+        this.removeLegacyAvatarFile(safeId)
+        if (this.isSupportedAvatar(stored)) {
+          this.avatars.set(safeId, stored)
+          return stored
+        }
+        return null
+      }
+      try {
+        const legacyFile = this.legacyAvatarFilePath(safeId)
+        if (!legacyFile || !fs.existsSync(legacyFile)) return null
+        const raw = fs.readFileSync(legacyFile, 'utf8')
+        if (!this.isSupportedAvatar(raw)) {
+          this.removeLegacyAvatarFile(safeId)
+          return null
+        }
+        try {
+          await this.injectedStorage!.set!(this.avatarStorageKey(safeId), raw)
+          this.removeLegacyAvatarFile(safeId)
+        } catch (migrationErr: any) {
+          logDiag(
+            `[AccountManager] Failed to migrate legacy avatar for "${safeId}": ${describeError(migrationErr)}`
+          )
+        }
+        this.avatars.set(safeId, raw)
+        return raw
+      } catch (err: any) {
+        logDiag(`[AccountManager] Failed to import legacy avatar for "${safeId}": ${describeError(err)}`)
+        return null
+      }
+    }
+    try {
       const legacyFile = this.legacyAvatarFilePath(safeId)
       if (legacyFile && fs.existsSync(legacyFile)) {
         const raw = fs.readFileSync(legacyFile, 'utf8')
         if (this.isSupportedAvatar(raw)) {
           this.avatars.set(safeId, raw)
-          if (this.useHostStorage()) {
-            try {
-              await this.injectedStorage!.set!(this.avatarStorageKey(safeId), raw)
-            } catch {}
-          }
           return raw
         }
       }
-    } catch {}
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to read legacy avatar for "${safeId}": ${describeError(err)}`)
+    }
     return null
   }
 
@@ -449,7 +615,9 @@ class AccountManager {
       if (this.accounts.size === 0 && !emailHint) {
         try {
           await this.loadAccounts()
-        } catch {}
+        } catch (err: any) {
+          logDiag(`[AccountManager] Failed to load accounts for avatar resolution: ${describeError(err)}`)
+        }
       }
       const email = String(emailHint || this.accounts.get(safeId)?.email || '').trim()
       if (email) {
@@ -460,7 +628,9 @@ class AccountManager {
             await this.setAvatar(safeId, resolved)
             return resolved
           }
-        } catch {}
+        } catch (err: any) {
+          logDiag(`[AccountManager] Avatar resolution failed: ${describeError(err)}`)
+        }
       }
     }
     return null
@@ -470,38 +640,44 @@ class AccountManager {
     const safeId = this.sanitizeAvatarAccountId(accountId)
     if (!safeId || !this.isKnownAvatarAccount(safeId) || !this.isSupportedAvatar(dataUrl)) return false
     try {
-      this.avatars.set(safeId, dataUrl)
-      this.removedAvatars.delete(safeId)
       if (this.useHostStorage()) {
         await this.injectedStorage!.set!(this.avatarStorageKey(safeId), dataUrl)
-        return true
+        this.removeLegacyAvatarFile(safeId)
+      } else {
+        const legacyFile = this.legacyAvatarFilePath(safeId)
+        if (!legacyFile) return false
+        fs.writeFileSync(legacyFile, dataUrl, 'utf8')
       }
-      const legacyFile = this.legacyAvatarFilePath(safeId)
-      if (!legacyFile) return false
-      fs.writeFileSync(legacyFile, dataUrl, 'utf8')
+      this.avatars.set(safeId, dataUrl)
+      this.removedAvatars.delete(safeId)
       return true
-    } catch {
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to save avatar for "${safeId}": ${describeError(err)}`)
       return false
     }
   }
 
-  public async removeAvatar(accountId: string): Promise<void> {
+  public async removeAvatar(accountId: string): Promise<boolean> {
     const safeId = this.sanitizeAvatarAccountId(accountId)
-    if (!safeId || !this.isKnownAvatarAccount(safeId)) return
-    this.avatars.delete(safeId)
-    this.removedAvatars.add(safeId)
+    if (!safeId || !this.isKnownAvatarAccount(safeId)) return false
     try {
       if (this.useHostStorage()) {
-        if (typeof this.injectedStorage!.delete === 'function') {
-          await this.injectedStorage!.delete!(this.avatarStorageKey(safeId))
-        } else {
-          await this.injectedStorage!.set!(this.avatarStorageKey(safeId), null as any)
-        }
-        return
+        // Write an explicit tombstone instead of deleting the key: a deleted
+        // key would let readStoredAvatar fall back to the legacy file.
+        await this.injectedStorage!.set!(this.avatarStorageKey(safeId), AVATAR_TOMBSTONE)
+        this.removeLegacyAvatarFile(safeId)
+      } else {
+        const legacyFile = this.legacyAvatarFilePath(safeId)
+        if (!legacyFile) return false
+        if (fs.existsSync(legacyFile)) fs.rmSync(legacyFile, { force: true })
       }
-      const legacyFile = this.legacyAvatarFilePath(safeId)
-      if (legacyFile && fs.existsSync(legacyFile)) fs.rmSync(legacyFile, { force: true })
-    } catch {}
+      this.avatars.delete(safeId)
+      this.removedAvatars.add(safeId)
+      return true
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to remove avatar for "${safeId}": ${describeError(err)}`)
+      return false
+    }
   }
 
   private resolveRememberedPasswordKey(idOrEmail?: string): string | null {
@@ -524,52 +700,78 @@ class AccountManager {
   }
 
   public async rememberPassword(idOrEmail: string, password: string): Promise<boolean> {
+    const loaded = await this.ensureAccountsLoaded()
+    if (!loaded) {
+      logDiag('[AccountManager] Cannot remember password before account storage finishes loading')
+      return false
+    }
     const key = this.resolveRememberedPasswordKey(idOrEmail)
     if (!key || typeof password !== 'string' || !password) return false
+    const candidate = new Map(this.rememberedPasswords)
+    candidate.set(key, password)
+    const persisted = await this.writeRememberedPasswords(candidate)
+    if (!persisted) return false
     this.rememberedPasswords.set(key, password)
-    return this.saveRememberedPasswords()
+    return true
   }
 
   public async forgetRememberedPassword(idOrEmail: string): Promise<boolean> {
+    const loaded = await this.ensureAccountsLoaded()
+    if (!loaded) {
+      logDiag('[AccountManager] Cannot forget password before account storage finishes loading')
+      return false
+    }
     const key = this.resolveRememberedPasswordKey(idOrEmail)
     if (!key) return true
-    const existed = this.rememberedPasswords.delete(key)
-    if (!existed) return true
-    return this.saveRememberedPasswords()
+    if (!this.rememberedPasswords.has(key)) return true
+    const candidate = new Map(this.rememberedPasswords)
+    candidate.delete(key)
+    const persisted = await this.writeRememberedPasswords(candidate)
+    if (!persisted) return false
+    this.rememberedPasswords.delete(key)
+    return true
   }
 
-  private async saveRememberedPasswords(): Promise<boolean> {
+  private async writeRememberedPasswords(map: Map<string, string>): Promise<boolean> {
     try {
-      const plain = JSON.stringify(Object.fromEntries(this.rememberedPasswords))
+      const plain = JSON.stringify(Object.fromEntries(map))
       const encrypted = await encryptForStorage(plain)
       if (!encrypted) {
-        console.warn(
-          '[AccountManager] Secure storage unavailable; remembered passwords are kept for this session only'
+        logDiag(
+          '[AccountManager] Secure storage unavailable; remembered passwords are kept for this session only and will not be persisted'
         )
         return false
       }
       await this.writeStoredText('remembered-passwords', encrypted, this.rememberedPasswordsFile)
+      if (this.useHostStorage()) {
+        this.removeLegacyFile(this.rememberedPasswordsFile, 'remembered-passwords')
+      }
       return true
-    } catch (err) {
-      console.error('[AccountManager] Failed to save remembered passwords:', err)
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to save remembered passwords: ${describeError(err)}`)
       return false
     }
+  }
+
+  private async saveRememberedPasswords(): Promise<boolean> {
+    return this.writeRememberedPasswords(this.rememberedPasswords)
   }
 
   public async loadRememberedPasswords(maxRetries: number = 2): Promise<void> {
     try {
       const rawEnc = await this.readStoredText('remembered-passwords', this.rememberedPasswordsFile)
       if (!rawEnc || !rawEnc.trim()) return
-      let decrypted = await decryptFromStorage(rawEnc)
-      if (!decrypted && maxRetries > 0) {
+      let detail = await decryptFromStorageDetailed(rawEnc)
+      if (!detail.plain && maxRetries > 0) {
         await new Promise((resolve) => setTimeout(resolve, 1500))
-        decrypted = await decryptFromStorage(rawEnc)
+        detail = await decryptFromStorageDetailed(rawEnc)
       }
-      if (!decrypted) {
-        console.warn('[AccountManager] Could not decrypt remembered passwords (secure storage unavailable?)')
+      if (!detail.plain) {
+        logDiag('[AccountManager] Could not decrypt remembered passwords (secure storage unavailable?)')
         return
       }
-      const parsed = JSON.parse(decrypted)
+      await this.migrateLegacyEncryption('remembered-passwords', this.rememberedPasswordsFile, detail)
+      const parsed = JSON.parse(detail.plain)
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
       this.rememberedPasswords.clear()
       for (const [email, password] of Object.entries(parsed)) {
@@ -577,8 +779,8 @@ class AccountManager {
           this.rememberedPasswords.set(String(email).trim().toLowerCase(), password)
         }
       }
-    } catch (err) {
-      console.error('[AccountManager] Failed to load remembered passwords:', err)
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to load remembered passwords: ${describeError(err)}`)
     }
   }
 
@@ -586,22 +788,43 @@ class AccountManager {
     return this.accountsLoaded
   }
 
-  public async ensureAccountsLoaded(): Promise<void> {
-    if (this.accountsLoaded) return
-    if (this.initialLoadPromise) {
-      await this.initialLoadPromise
-      return
-    }
-    this.initialLoadPromise = (async () => {
+  public getAccountsLoadError(): string | null {
+    return this.accountsLoadError
+  }
+
+  /**
+   * Loads accounts (and remembered passwords) once per boot, coalescing
+   * concurrent callers. Returns false and keeps `accountsLoaded` false when the
+   * stored data could not be read/decrypted, so mutators never overwrite real
+   * persisted accounts with an empty in-memory map during a boot failure.
+   */
+  public async ensureAccountsLoaded(): Promise<boolean> {
+    if (this.accountsLoaded) return true
+    if (this.initialLoadPromise) return this.initialLoadPromise
+    const promise = (async () => {
       try {
-        await this.loadAccounts()
+        const loaded = await this.loadAccounts()
+        if (!loaded) {
+          this.accountsLoaded = false
+          return false
+        }
         await this.loadRememberedPasswords()
-      } finally {
         this.accountsLoaded = true
+        this.accountsLoadError = null
+        return true
+      } catch (err: any) {
+        this.accountsLoaded = false
+        if (!this.accountsLoadError) {
+          this.accountsLoadError = `Falha ao carregar contas: ${describeError(err)}`
+        }
+        logDiag(`[AccountManager] Failed to initialize account storage: ${describeError(err)}`)
+        return false
+      } finally {
         this.initialLoadPromise = null
       }
     })()
-    await this.initialLoadPromise
+    this.initialLoadPromise = promise
+    return promise
   }
 
   public async initialize(): Promise<void> {
@@ -750,88 +973,117 @@ class AccountManager {
     }
   }
 
-  public async loadAccounts(maxRetries: number = 2): Promise<void> {
-    if (this.useHostStorage()) {
-      try {
-        const rawEnc = await this.readStoredText('accounts', this.accountsFile)
-        if (!rawEnc || !rawEnc.trim()) return
-
-        let decrypted = await decryptFromStorage(rawEnc)
-        if (!decrypted && maxRetries > 0) {
-          // Retry with a delay in case IPC was congested during host bootstrap
-          await new Promise((resolve) => setTimeout(resolve, 1500))
-          decrypted = await decryptFromStorage(rawEnc)
-        }
-        if (!decrypted) {
-          console.warn('[AccountManager] Could not decrypt accounts (secure storage unavailable?)')
-          return
-        }
-
-        const list: any[] = JSON.parse(decrypted)
-        this.accounts.clear()
-        for (const acc of list) {
-          this.accounts.set(acc.id, acc)
-          if (acc.active && !this.activeAccountId) {
-            this.activeAccountId = acc.id
-          }
-        }
-        if (!this.activeAccountId && this.accounts.size > 0) {
-          this.activeAccountId = Array.from(this.accounts.keys())[0]
-        }
-      } catch (err) {
-        console.error('[AccountManager] Failed to load accounts:', err)
+  private applyLoadedAccounts(list: any[]): void {
+    this.accounts.clear()
+    for (const acc of list) {
+      this.accounts.set(acc.id, acc)
+      if (acc.active && !this.activeAccountId) {
+        this.activeAccountId = acc.id
       }
-      return
     }
-    try {
-      if (!fs.existsSync(this.accountsFile)) {
-        return
-      }
-      const rawEnc = fs.readFileSync(this.accountsFile, 'utf8')
-      if (!rawEnc || !rawEnc.trim()) return
-
-      let decrypted = await decryptFromStorage(rawEnc)
-      if (!decrypted && maxRetries > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 1500))
-        decrypted = await decryptFromStorage(rawEnc)
-      }
-      if (!decrypted) return
-
-      const list: any[] = JSON.parse(decrypted)
-      this.accounts.clear()
-      for (const acc of list) {
-        this.accounts.set(acc.id, acc)
-        if (acc.active && !this.activeAccountId) {
-          this.activeAccountId = acc.id
-        }
-      }
-      if (!this.activeAccountId && this.accounts.size > 0) {
-        this.activeAccountId = Array.from(this.accounts.keys())[0]
-      }
-    } catch (err) {
-      console.error('[AccountManager] Failed to load accounts:', err)
+    if (!this.activeAccountId && this.accounts.size > 0) {
+      this.activeAccountId = Array.from(this.accounts.keys())[0]
     }
   }
 
-  public async saveAccounts(): Promise<boolean> {
+  /**
+   * Loads persisted accounts. Returns true only when storage was actually read
+   * (or confirmed empty); decryption/parse/storage failures return false so
+   * callers never treat a failed boot as "zero accounts".
+   */
+  public async loadAccounts(maxRetries: number = 2): Promise<boolean> {
+    if (this.useHostStorage()) {
+      try {
+        const rawEnc = await this.readStoredText('accounts', this.accountsFile)
+        if (!rawEnc || !rawEnc.trim()) {
+          this.accountsLoadError = null
+          return true
+        }
+
+        let detail = await decryptFromStorageDetailed(rawEnc)
+        if (!detail.plain && maxRetries > 0) {
+          // Retry with a delay in case IPC was congested during host bootstrap
+          await new Promise((resolve) => setTimeout(resolve, 1500))
+          detail = await decryptFromStorageDetailed(rawEnc)
+        }
+        if (!detail.plain) {
+          const message = 'Não foi possível descriptografar as contas armazenadas (armazenamento seguro indisponível).'
+          this.accountsLoadError = message
+          logDiag('[AccountManager] Could not decrypt accounts (secure storage unavailable?)')
+          return false
+        }
+        await this.migrateLegacyEncryption('accounts', this.accountsFile, detail)
+
+        const list: any[] = JSON.parse(detail.plain)
+        if (!Array.isArray(list)) throw new Error('Formato de contas inválido')
+        this.applyLoadedAccounts(list)
+        this.accountsLoadError = null
+        return true
+      } catch (err: any) {
+        this.accountsLoadError = `Falha ao carregar contas: ${describeError(err)}`
+        logDiag(`[AccountManager] Failed to load accounts: ${describeError(err)}`)
+        return false
+      }
+    }
     try {
-      const list = Array.from(this.accounts.values())
+      if (!fs.existsSync(this.accountsFile)) {
+        this.accountsLoadError = null
+        return true
+      }
+      const rawEnc = fs.readFileSync(this.accountsFile, 'utf8')
+      if (!rawEnc || !rawEnc.trim()) {
+        this.accountsLoadError = null
+        return true
+      }
+
+      let detail = await decryptFromStorageDetailed(rawEnc)
+      if (!detail.plain && maxRetries > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        detail = await decryptFromStorageDetailed(rawEnc)
+      }
+      if (!detail.plain) {
+        const message = 'Não foi possível descriptografar as contas armazenadas (armazenamento seguro indisponível).'
+        this.accountsLoadError = message
+        logDiag('[AccountManager] Could not decrypt accounts (secure storage unavailable?)')
+        return false
+      }
+      await this.migrateLegacyEncryption('accounts', this.accountsFile, detail)
+
+      const list: any[] = JSON.parse(detail.plain)
+      if (!Array.isArray(list)) throw new Error('Formato de contas inválido')
+      this.applyLoadedAccounts(list)
+      this.accountsLoadError = null
+      return true
+    } catch (err: any) {
+      this.accountsLoadError = `Falha ao carregar contas: ${describeError(err)}`
+      logDiag(`[AccountManager] Failed to load accounts: ${describeError(err)}`)
+      return false
+    }
+  }
+
+  private async writeAccountsList(list: any[]): Promise<boolean> {
+    try {
       const plain = JSON.stringify(list, null, 2)
       const encrypted = await encryptForStorage(plain)
       if (!encrypted) {
         // No OS keychain available: never write reversible "encryption".
         // Accounts stay usable in memory for this session only.
-        console.warn(
+        logDiag(
           '[AccountManager] Secure storage unavailable; accounts are kept for this session only and will not be persisted'
         )
         return false
       }
       await this.writeStoredText('accounts', encrypted, this.accountsFile)
+      if (this.useHostStorage()) this.removeLegacyFile(this.accountsFile, 'accounts')
       return true
-    } catch (err) {
-      console.error('[AccountManager] Failed to save accounts:', err)
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to save accounts: ${describeError(err)}`)
       throw err
     }
+  }
+
+  public async saveAccounts(): Promise<boolean> {
+    return this.writeAccountsList(Array.from(this.accounts.values()))
   }
 
   public getPublicAccounts(): any[] {
@@ -877,13 +1129,28 @@ class AccountManager {
     return null
   }
 
-  public setActiveAccount(id: string): boolean {
+  public async setActiveAccount(id: string): Promise<boolean> {
+    const loaded = await this.ensureAccountsLoaded()
+    if (!loaded) {
+      logDiag('[AccountManager] Cannot change active account before account storage finishes loading')
+      return false
+    }
     if (!this.accounts.has(id)) return false
+    const nextList = Array.from(this.accounts.values()).map((acc) => ({
+      ...acc,
+      active: acc.id === id
+    }))
+    let persisted = false
+    try {
+      persisted = await this.writeAccountsList(nextList)
+    } catch (err: any) {
+      return false
+    }
+    if (!persisted) return false
     this.activeAccountId = id
     for (const [accId, acc] of this.accounts.entries()) {
       acc.active = accId === id
     }
-    this.saveAccounts().catch(() => {})
     return true
   }
 
@@ -896,7 +1163,17 @@ class AccountManager {
     rememberPassword?: boolean
     imap?: { host: string; port: number; secure: boolean; user?: string }
     smtp?: { host: string; port: number; secure: boolean; requireTLS?: boolean; user?: string }
-  }): Promise<{ ok: boolean; account?: any; error?: string }> {
+  }): Promise<{ ok: boolean; account?: any; error?: string; persisted?: boolean; warning?: string }> {
+    // Wait for the persisted account list before mutating/overwriting it.
+    const loaded = await this.ensureAccountsLoaded()
+    if (!loaded) {
+      return {
+        ok: false,
+        error: this.accountsLoadError || 'Não foi possível carregar as contas armazenadas.',
+        persisted: false
+      }
+    }
+
     const email = data.email.trim()
     const password = data.password.replace(/\s+/g, '') // remove spaces from 16-digit app passwords
     const detected = detectProviderFromEmail(email)
@@ -932,10 +1209,32 @@ class AccountManager {
     // Test connection
     const test = await emailClient.testAccountConnection(accountConfig)
     if (!test.ok) {
-      return { ok: false, error: test.error || 'Falha ao autenticar no servidor de e-mail.' }
+      return { ok: false, error: test.error || 'Falha ao autenticar no servidor de e-mail.', persisted: false }
     }
 
     accountConfig.status = 'connected'
+    // Persist the candidate list before mutating in-memory state so a storage
+    // failure cannot leave an account that only exists in this session.
+    const nextAccounts = new Map(this.accounts)
+    nextAccounts.set(id, accountConfig)
+    let persisted = false
+    try {
+      persisted = await this.writeAccountsList(Array.from(nextAccounts.values()))
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: `Não foi possível salvar a conta: ${describeError(err)}`,
+        persisted: false
+      }
+    }
+    if (!persisted) {
+      return {
+        ok: false,
+        error: 'Armazenamento seguro indisponível; a conta não foi salva.',
+        persisted: false
+      }
+    }
+
     this.accounts.set(id, accountConfig)
     if (!this.activeAccountId) {
       this.activeAccountId = id
@@ -943,26 +1242,52 @@ class AccountManager {
 
     this.removedAvatars.delete(id)
     this.autoAvatarAttempted.delete(id)
-    const avatar = await this.getAvatar(id, email).catch(() => null)
+    let avatar: string | null = null
+    try {
+      avatar = await this.getAvatar(id, email)
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to resolve avatar for ${id}: ${describeError(err)}`)
+      avatar = null
+    }
 
     // Seed the UID baseline immediately so older messages never trigger notifications.
     await this.primeAccount(id, accountConfig)
 
-    await this.saveAccounts()
     // The connection form decides whether this password should be remembered
     // for the autofill. Unchecked also clears a previously remembered password.
+    let warning: string | undefined
     if (data.rememberPassword === true) {
-      await this.rememberPassword(email, password)
+      const remembered = await this.rememberPassword(email, password)
+      if (!remembered) {
+        warning = 'A conta foi salva, mas a senha não pôde ser lembrada nesta sessão.'
+      }
     } else if (data.rememberPassword === false) {
-      await this.forgetRememberedPassword(email)
+      const forgotten = await this.forgetRememberedPassword(email)
+      if (!forgotten) {
+        warning = 'A conta foi salva, mas não foi possível remover a senha lembrada.'
+      }
     }
     const { password: _, ...pub } = accountConfig
     if (avatar) pub.avatar = avatar
-    return { ok: true, account: pub }
+    return { ok: true, account: pub, persisted: true, ...(warning ? { warning } : {}) }
   }
 
   public async removeAccount(id: string): Promise<boolean> {
+    const loaded = await this.ensureAccountsLoaded()
+    if (!loaded) {
+      logDiag('[AccountManager] Cannot remove account before account storage finishes loading')
+      return false
+    }
     if (!this.accounts.has(id)) return false
+    const nextList = Array.from(this.accounts.values()).filter((acc) => acc.id !== id)
+    let persisted = false
+    try {
+      persisted = await this.writeAccountsList(nextList)
+    } catch (err: any) {
+      return false
+    }
+    if (!persisted) return false
+
     this.accounts.delete(id)
     this.lastSeenUids.delete(id)
     this.seenUids.delete(id)
@@ -972,13 +1297,14 @@ class AccountManager {
       if (typeof emailClient.releaseImapClient === 'function') {
         emailClient.releaseImapClient(id)
       }
-    } catch {}
+    } catch (err: any) {
+      logDiag(`[AccountManager] Failed to release IMAP client for ${id}: ${describeError(err)}`)
+    }
     if (this.activeAccountId === id) {
       const next = Array.from(this.accounts.keys())[0]
       this.activeAccountId = next || null
     }
     // Avatars are preserved across disconnect/reconnect so re-adding the account restores the custom photo.
-    await this.saveAccounts()
     return true
   }
 
@@ -1127,7 +1453,11 @@ class AccountManager {
               // Resolve Gmail's real category for the new arrivals so
               // Primary-only gating does not treat a promotion as Primary.
               // Runs only when mail actually arrived (never on idle polls).
-              await emailClient.resolveGmailCategoriesForMessages(acc, newMessages).catch(() => {})
+              await emailClient
+                .resolveGmailCategoriesForMessages(acc, newMessages)
+                .catch((err: any) =>
+                  logDiag(`[AccountManager] Gmail category resolution failed: ${describeError(err)}`)
+                )
             }
 
             for (const msg of newMessages) {
