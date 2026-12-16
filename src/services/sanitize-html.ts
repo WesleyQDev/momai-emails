@@ -49,13 +49,15 @@ export function sanitizeEmailHtml(raw: string): string {
       return purifyInstance.sanitize(raw, EMAIL_SANITIZE_CONFIG)
     }
   } catch {
-    // Fallback if DOMPurify fails to initialize
+    // Fall through to the fail-closed return below.
   }
 
-  // Safe basic fallback stripping scripts and iframes
-  return raw
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
+  // Fail closed: without a working purifier there is no safe way to keep
+  // untrusted markup (regex stripping of <script>/<iframe> would leave
+  // onerror/onclick/javascript: handlers intact). The composer injects this
+  // output into the main renderer window, so a failure must never pass raw
+  // HTML through — return nothing instead.
+  return ''
 }
 
 /** Escapes a value before it is interpolated into an HTML attribute. */
