@@ -4,6 +4,20 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('momai:sdk', () => ({ default: {} }))
 
+// The viewer tests exercise iframe/shell rendering, not DOMPurify itself
+// (covered in sanitize-html.test.ts). The Node test environment has no
+// window, so the real DOMPurify cannot instantiate there — and the sanitizer
+// now fails closed in that case. Mock a minimal purifier that strips
+// script/iframe so the rendering assertions stay meaningful.
+vi.mock('dompurify', () => ({
+  default: {
+    sanitize: (raw: string) =>
+      raw
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+        .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
+  }
+}))
+
 describe('EmailHtmlViewer', () => {
   it('renders sandboxed iframe with sanitized HTML and external link target', async () => {
     const { EmailHtmlViewer } = await import('../src/components/EmailHtmlViewer')
@@ -76,5 +90,54 @@ describe('EmailHtmlViewer', () => {
     // (the reading shell itself is fluid by design; only table/row rules matter here)
     expect(markup).not.toMatch(/table\s*\{[^}]*?(?<![-\w])width\s*:/)
     expect(markup).not.toMatch(/tbody,[^}]*?(?<![-\w])width\s*:/)
+  })
+})
+
+describe('resolveSafeExternalHref (UI-14)', () => {
+  it('allows http/https/mailto/tel resolved protocols', async () => {
+    const { resolveSafeExternalHref } = await import('../src/components/EmailHtmlViewer')
+
+    expect(resolveSafeExternalHref('https://example.com/job/1')).toBe('https://example.com/job/1')
+    expect(resolveSafeExternalHref('http://example.com/a?b=1')).toBe('http://example.com/a?b=1')
+    expect(resolveSafeExternalHref('mailto:someone@example.com')).toBe('mailto:someone@example.com')
+    expect(resolveSafeExternalHref('tel:+5511999999999')).toBe('tel:+5511999999999')
+    // Relative links resolve against the provided base before the check.
+    expect(resolveSafeExternalHref('/pricing', 'https://example.com/page')).toBe(
+      'https://example.com/pricing'
+    )
+    expect(resolveSafeExternalHref('HTTPS://EXAMPLE.COM/Path')).toBe('https://example.com/Path')
+  })
+
+  it('blocks javascript: in any case or with leading whitespace/controls', async () => {
+    const { resolveSafeExternalHref } = await import('../src/components/EmailHtmlViewer')
+
+    expect(resolveSafeExternalHref('javascript:alert(1)')).toBeNull()
+    expect(resolveSafeExternalHref('JaVaScRiPt:alert(1)')).toBeNull()
+    expect(resolveSafeExternalHref('  javascript:alert(1)')).toBeNull()
+    expect(resolveSafeExternalHref('\t\n javascript:alert(1)')).toBeNull()
+    // Tab embedded inside the scheme is stripped by the URL parser.
+    expect(resolveSafeExternalHref('java\tscript:alert(1)')).toBeNull()
+    expect(resolveSafeExternalHref('java\nscript:alert(1)')).toBeNull()
+  })
+
+  it('blocks data:, file:, custom and other non-allowlisted schemes', async () => {
+    const { resolveSafeExternalHref } = await import('../src/components/EmailHtmlViewer')
+
+    expect(resolveSafeExternalHref('data:text/html,<script>alert(1)</script>')).toBeNull()
+    expect(resolveSafeExternalHref('file:///etc/passwd')).toBeNull()
+    expect(resolveSafeExternalHref('vbscript:msgbox(1)')).toBeNull()
+    expect(resolveSafeExternalHref('momai://open')).toBeNull()
+    expect(resolveSafeExternalHref('blob:https://example.com/123')).toBeNull()
+  })
+
+  it('never resolves fragments, empty or unparseable values externally', async () => {
+    const { resolveSafeExternalHref } = await import('../src/components/EmailHtmlViewer')
+
+    expect(resolveSafeExternalHref('#section', 'https://example.com/page')).toBeNull()
+    expect(resolveSafeExternalHref('')).toBeNull()
+    expect(resolveSafeExternalHref('   ')).toBeNull()
+    expect(resolveSafeExternalHref(null)).toBeNull()
+    expect(resolveSafeExternalHref(undefined)).toBeNull()
+    expect(resolveSafeExternalHref('/relative/without-base')).toBeNull()
   })
 })
