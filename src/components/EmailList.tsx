@@ -207,11 +207,10 @@ export const EmailList: React.FC<EmailListProps> = ({
     }
   }
 
-  const toggleSelectOne = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation()
+  const toggleSelectOne = (id: string, checked: boolean) => {
     const next = new Set(selectedIds)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
+    if (checked) next.add(id)
+    else next.delete(id)
     setSelectedIds(next)
   }
 
@@ -305,6 +304,7 @@ export const EmailList: React.FC<EmailListProps> = ({
             onChange={toggleSelectAll}
             className="rounded border-border cursor-pointer accent-info"
             title={t('list.selectAll')}
+            aria-label={t('list.selectAll')}
           />
 
           {/* Manual refresh stays clickable during background fills */}
@@ -314,8 +314,9 @@ export const EmailList: React.FC<EmailListProps> = ({
               setManualRefresh(true)
               onRefresh()
             }}
-            className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text active:scale-90 active:translate-y-0.5 active:bg-input/80 transition-all duration-150 cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text active:scale-90 active:translate-y-0.5 active:bg-input/80 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
             title={t('list.refresh')}
+            aria-label={t('list.refresh')}
           >
             <ArrowPathIcon className={`w-4 h-4 ${manualRefresh ? 'animate-spin text-info' : ''}`} />
           </button>
@@ -331,6 +332,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                 }}
                 className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text"
                 title={t('list.markRead')}
+                aria-label={t('list.markRead')}
               >
                 <EnvelopeOpenIcon className="w-4 h-4" />
               </button>
@@ -342,6 +344,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                 }}
                 className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text"
                 title={t('list.deleteSelected')}
+                aria-label={t('list.deleteSelected')}
               >
                 <TrashIcon className="w-4 h-4" />
               </button>
@@ -354,6 +357,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                   }}
                   className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text"
                   title={t('list.restore')}
+                  aria-label={t('list.restore')}
                 >
                   <ArrowUturnLeftIcon className="w-4 h-4" />
                 </button>
@@ -401,6 +405,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                 onClick={() => goToPage(page - 1)}
                 className="p-1 rounded hover:bg-input text-text-muted hover:text-text disabled:opacity-30 disabled:pointer-events-none transition-colors"
                 title={t('list.prevPage')}
+                aria-label={t('list.prevPage')}
               >
                 <ChevronLeftIcon className="w-3.5 h-3.5" />
               </button>
@@ -415,6 +420,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                 }}
                 className="p-1 rounded hover:bg-input text-text-muted hover:text-text disabled:opacity-30 disabled:pointer-events-none transition-colors"
                 title={t('list.loadMore')}
+                aria-label={t('list.loadMore')}
               >
                 <ChevronRightIcon className="w-3.5 h-3.5" />
               </button>
@@ -518,14 +524,13 @@ export const EmailList: React.FC<EmailListProps> = ({
             return (
               <div
                 key={msg.id}
-                onClick={() => onSelectEmail(msg)}
                 onMouseEnter={() => onPrefetchEmail?.(msg)}
                 onContextMenu={(e) => {
                   e.preventDefault()
                   e.stopPropagation()
                   setContextMenu({ x: e.clientX, y: e.clientY, msg })
                 }}
-                className={`group flex items-start gap-2 sm:gap-3 px-3 sm:px-4 py-2 cursor-pointer text-xs transition-colors relative flex-nowrap min-w-0 overflow-hidden ${
+                className={`group flex items-start gap-2 sm:gap-3 px-3 sm:px-4 py-2 text-xs transition-colors relative flex-nowrap min-w-0 overflow-hidden ${
                   isSelected
                     ? 'bg-info/10 border-l-2 border-l-info'
                     : isChecked
@@ -535,14 +540,22 @@ export const EmailList: React.FC<EmailListProps> = ({
                         : 'bg-input/20 hover:bg-input/40 text-text font-semibold'
                 }`}
               >
+                {/* Full-row keyboard activation as a stretched real button
+                    below the row content; interactive controls sit above it. */}
+                <button
+                  type="button"
+                  onClick={() => onSelectEmail(msg)}
+                  aria-label={t('list.openEmail', { subject: msg.subject || t('list.noSubject') })}
+                  className="absolute inset-0 z-0 w-full h-full cursor-pointer rounded-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-info"
+                />
                 {/* Left check & star */}
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <div className="relative z-10 flex items-center gap-1.5 sm:gap-2 shrink-0 pointer-events-none">
                   <input
                     type="checkbox"
                     checked={isChecked}
-                    onClick={(e) => toggleSelectOne(msg.id, e)}
-                    onChange={() => {}}
-                    className="rounded border-border cursor-pointer accent-info"
+                    onChange={(e) => toggleSelectOne(msg.id, e.target.checked)}
+                    aria-label={t('list.selectEmail', { subject: msg.subject || t('list.noSubject') })}
+                    className="pointer-events-auto rounded border-border cursor-pointer accent-info focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                   />
                   <button
                     type="button"
@@ -550,7 +563,9 @@ export const EmailList: React.FC<EmailListProps> = ({
                       e.stopPropagation()
                       onToggleStarred(msg.id, msg.starred)
                     }}
-                    className="p-0.5 rounded hover:bg-input text-text-muted hover:text-highlight transition-colors"
+                    className="pointer-events-auto p-0.5 rounded hover:bg-input text-text-muted hover:text-highlight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+                    title={msg.starred ? t('list.unfavorite') : t('list.favorite')}
+                    aria-label={msg.starred ? t('list.unfavorite') : t('list.favorite')}
                   >
                     {msg.starred ? (
                       <StarSolid className={`w-4 h-4 ${starredToneClass(msg.starred)}`} />
@@ -563,7 +578,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                 {/* Sender or recipients */}
                 {showRecipients ? (
                   <div
-                    className="w-28 sm:w-40 md:w-48 shrink-0 truncate"
+                    className="relative z-10 w-28 sm:w-40 md:w-48 shrink-0 truncate pointer-events-none"
                     title={(msg.to || []).map((r) => (r.name ? `${r.name} <${r.address}>` : r.address)).join(', ')}
                   >
                     <span className="truncate text-text-muted font-normal">
@@ -571,7 +586,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                     </span>
                   </div>
                 ) : (
-                <div className="w-28 sm:w-40 md:w-48 shrink-0 flex items-center gap-2 truncate">
+                <div className="relative z-10 w-28 sm:w-40 md:w-48 shrink-0 flex items-center gap-2 truncate pointer-events-none">
                   <EmailAvatar name={msg.from.name} address={msg.from.address} size="sm" />
                   {(isDraftMessage(msg, folders) || isKnownDraftMessage(msg.accountId || '', msg.messageId)) && (
                     <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-error">
@@ -590,7 +605,7 @@ export const EmailList: React.FC<EmailListProps> = ({
                 )}
 
                 {/* Subject, snippet and attachment chips */}
-                <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+                <div className="relative z-10 flex-1 min-w-0 flex flex-col gap-0.5 pointer-events-none">
                   <div className="flex items-center gap-2 min-w-0 overflow-hidden whitespace-nowrap">
                     <span className={`truncate shrink-0 max-w-[50%] sm:max-w-[60%] md:max-w-none ${msg.read ? 'text-text/80 font-normal' : 'text-text font-bold'}`}>
                       {msg.subject || t('list.noSubject')}
@@ -606,14 +621,16 @@ export const EmailList: React.FC<EmailListProps> = ({
                     const firstAtt = msg.attachments![0]
                     return (
                       <div className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap min-w-0">
-                        <AttachmentBadge
-                          attachment={firstAtt}
-                          variant="chip"
-                          messageId={msg.id}
-                          folder={msg.folder}
-                          className="max-w-[120px] sm:max-w-[150px] py-0.5 px-2 text-[10px]"
-                          onOpen={onOpenAttachment ? () => onOpenAttachment(msg, firstAtt) : undefined}
-                        />
+                        <span className="pointer-events-auto relative inline-flex min-w-0">
+                          <AttachmentBadge
+                            attachment={firstAtt}
+                            variant="chip"
+                            messageId={msg.id}
+                            folder={msg.folder}
+                            className="max-w-[120px] sm:max-w-[150px] py-0.5 px-2 text-[10px]"
+                            onOpen={onOpenAttachment ? () => onOpenAttachment(msg, firstAtt) : undefined}
+                          />
+                        </span>
                         {msg.attachments!.length > 1 && (
                           <span
                             className="text-[10px] text-text-muted px-1.5 py-0.5 rounded-full border border-border/70 bg-input/40 select-none shrink-0"
@@ -628,13 +645,13 @@ export const EmailList: React.FC<EmailListProps> = ({
                 </div>
 
                 {/* Right: Clip, Date or Hover Actions */}
-                <div className="shrink-0 flex items-center gap-2 ml-auto text-right whitespace-nowrap">
+                <div className="relative z-10 shrink-0 flex items-center gap-2 ml-auto text-right whitespace-nowrap pointer-events-none">
                   {(msg.hasAttachments || (msg.attachments && msg.attachments.length > 0)) && (
                     <PaperClipIcon className="w-3.5 h-3.5 text-text-muted shrink-0" title={t('list.hasAttachments')} />
                   )}
 
-                  {/* Action buttons on hover */}
-                  <div className="hidden group-hover:flex items-center gap-1">
+                  {/* Action buttons on hover/focus-within */}
+                  <div className="hidden group-hover:flex group-focus-within:flex items-center gap-1 pointer-events-auto">
                     {onReply && (
                       <button
                         type="button"
@@ -642,8 +659,9 @@ export const EmailList: React.FC<EmailListProps> = ({
                           e.stopPropagation()
                           onReply(msg)
                         }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text"
+                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                         title={t('list.reply')}
+                        aria-label={t('list.reply')}
                       >
                         <ArrowUturnLeftIcon className="w-3.5 h-3.5" />
                       </button>
@@ -654,8 +672,9 @@ export const EmailList: React.FC<EmailListProps> = ({
                         e.stopPropagation()
                         onToggleStarred(msg.id, msg.starred)
                       }}
-                      className="p-1 rounded hover:bg-input text-text-muted hover:text-highlight"
+                      className="p-1 rounded hover:bg-input text-text-muted hover:text-highlight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                       title={msg.starred ? t('list.unfavorite') : t('list.favorite')}
+                      aria-label={msg.starred ? t('list.unfavorite') : t('list.favorite')}
                     >
                       {msg.starred ? (
                         <StarSolid className={`w-3.5 h-3.5 ${starredToneClass(msg.starred)}`} />
@@ -670,8 +689,9 @@ export const EmailList: React.FC<EmailListProps> = ({
                           e.stopPropagation()
                           setMoveMenu({ x: e.clientX, y: e.clientY, msg })
                         }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text"
+                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                         title={t('list.move')}
+                        aria-label={t('list.move')}
                       >
                         <FolderIcon className="w-3.5 h-3.5" />
                       </button>
@@ -683,8 +703,9 @@ export const EmailList: React.FC<EmailListProps> = ({
                           e.stopPropagation()
                           onNotSpam(msg.id)
                         }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-success"
+                        className="p-1 rounded hover:bg-input text-text-muted hover:text-success focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                         title={t('list.notSpam')}
+                        aria-label={t('list.notSpam')}
                       >
                         <CheckCircleIcon className="w-3.5 h-3.5" />
                       </button>
@@ -696,8 +717,9 @@ export const EmailList: React.FC<EmailListProps> = ({
                           e.stopPropagation()
                           onMarkUnread(msg.id)
                         }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text"
+                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                         title={t('list.markUnread')}
+                        aria-label={t('list.markUnread')}
                       >
                         <EnvelopeIcon className="w-3.5 h-3.5" />
                       </button>
@@ -708,8 +730,9 @@ export const EmailList: React.FC<EmailListProps> = ({
                           e.stopPropagation()
                           onMarkRead(msg.id)
                         }}
-                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text"
+                        className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                         title={t('list.markRead')}
+                        aria-label={t('list.markRead')}
                       >
                         <EnvelopeOpenIcon className="w-3.5 h-3.5" />
                       </button>
@@ -720,15 +743,16 @@ export const EmailList: React.FC<EmailListProps> = ({
                         e.stopPropagation()
                         onDelete(msg.id)
                       }}
-                      className="p-1 rounded hover:bg-input text-text-muted hover:text-text"
+                      className="p-1 rounded hover:bg-input text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                       title={t('list.delete')}
+                      aria-label={t('list.delete')}
                     >
                       <TrashIcon className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
                   {/* Date badge */}
-                  <span className="text-[11px] text-text-muted whitespace-nowrap font-mono group-hover:hidden sm:group-hover:inline">
+                  <span className="text-[11px] text-text-muted whitespace-nowrap font-mono group-hover:hidden group-focus-within:hidden sm:group-hover:inline sm:group-focus-within:inline">
                     {formatDate(msg.date, msg.timestamp)}
                   </span>
                 </div>

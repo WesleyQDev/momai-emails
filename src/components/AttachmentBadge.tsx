@@ -184,6 +184,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
   const savedTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const { t } = useExtensionLocale()
   const fileInfo = getAttachmentFileInfo(attachment.filename, attachment.contentType)
+  const displayFilename = attachment.filename || t('attachment.document')
 
   // The saved-success reset must not fire after unmount.
   React.useEffect(() => {
@@ -280,8 +281,9 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
         type="button"
         onClick={handleClickOpen}
         disabled={opening}
-        title={`${attachment.filename} ${attachment.size ? `(${formatFileSize(attachment.size)})` : ''} — ${t('attachment.openTitle')}`}
-        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-border/80 bg-input/50 hover:bg-input hover:border-info/60 text-text transition-all shadow-xs group/att cursor-pointer max-w-[150px] shrink-0 select-none whitespace-nowrap overflow-hidden ${
+        title={`${displayFilename} ${attachment.size ? `(${formatFileSize(attachment.size)})` : ''} — ${t('attachment.openTitle')}`}
+        aria-label={`${displayFilename} — ${t('attachment.openTitle')}`}
+        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-border/80 bg-input/50 hover:bg-input hover:border-info/60 text-text transition-all shadow-xs group/att cursor-pointer max-w-[150px] shrink-0 select-none whitespace-nowrap overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info ${
           opening ? 'opacity-70 pointer-events-none' : ''
         } ${className}`}
       >
@@ -292,7 +294,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
         )}
 
         <span className="truncate text-[10px] font-medium text-text group-hover/att:text-info transition-colors">
-          {attachment.filename || t('attachment.document')}
+          {displayFilename}
         </span>
 
         {opening && (
@@ -305,14 +307,26 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
   // 2. CARD VARIANT (for Email Reader pane, faithful to Gmail preview card)
   return (
     <div
-      onClick={handleClickOpen}
-      role="button"
-      tabIndex={0}
-      title={t('attachment.openCardTitle')}
-      className={`group/card w-52 sm:w-56 rounded-lg overflow-hidden border border-border/80 bg-card hover:border-info/50 shadow-xs hover:shadow-md transition-all cursor-pointer select-none flex flex-col ${
+      className={`group/card relative w-52 sm:w-56 rounded-lg overflow-hidden border border-border/80 bg-card hover:border-info/50 shadow-xs hover:shadow-md transition-all select-none flex flex-col focus-within:ring-2 focus-within:ring-info ${
         opening ? 'opacity-70 pointer-events-none' : ''
       } ${className}`}
     >
+      {/* Main open action as a real, focusable button behind the content.
+          The action buttons above stop propagation and stay independently
+          keyboard reachable without nesting interactive controls. */}
+      {onOpen && (
+        <button
+          type="button"
+          onClick={handleClickOpen}
+          disabled={opening}
+          title={t('attachment.openCardTitle')}
+          aria-label={`${displayFilename} — ${t('attachment.openCardTitle')}`}
+          className="absolute inset-0 z-0 w-full h-full rounded-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-info"
+        />
+      )}
+      <div
+        className={`relative z-10 flex flex-col ${onOpen ? 'pointer-events-none' : ''}`}
+      >
       {/* Upper Area: Realistic Document Thumbnail Preview. The mock document
           sheets below intentionally render as white paper with gray text
           lines and file-brand fold colors in every theme: they depict an
@@ -437,7 +451,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
         )}
 
         {/* Hover Overlay with Action Buttons (Gmail style: Abrir e Fazer Download) */}
-        <div className="absolute inset-0 bg-black/45 opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center p-2 z-10">
+        <div className="absolute inset-0 bg-black/45 opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 transition-opacity flex items-center justify-center p-2 z-10 pointer-events-none">
           {opening ? (
             <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-card text-text text-xs font-semibold shadow-lg">
               <ArrowPathIcon className="w-4 h-4 animate-spin text-info" />
@@ -455,8 +469,9 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
                 <button
                   type="button"
                   onClick={handleClickOpen}
-                  className="w-10 h-10 rounded-full bg-card hover:bg-input text-text flex items-center justify-center shadow-lg transition-transform hover:scale-110 active:scale-95 cursor-pointer"
+                  className="pointer-events-auto w-10 h-10 rounded-full bg-card hover:bg-input text-text flex items-center justify-center shadow-lg transition-transform hover:scale-110 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                   title={t('attachment.openComputer')}
+                  aria-label={t('attachment.openComputer')}
                 >
                   <ArrowTopRightOnSquareIcon className="w-5 h-5 text-text stroke-2" />
                 </button>
@@ -467,8 +482,9 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
                 <button
                   type="button"
                   onClick={handleClickSave}
-                  className="w-10 h-10 rounded-full bg-card hover:bg-input text-text flex items-center justify-center shadow-lg transition-transform hover:scale-110 active:scale-95 cursor-pointer"
+                  className="pointer-events-auto w-10 h-10 rounded-full bg-card hover:bg-input text-text flex items-center justify-center shadow-lg transition-transform hover:scale-110 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                   title={t('attachment.download')}
+                  aria-label={t('attachment.download')}
                 >
                   <ArrowDownTrayIcon className="w-5 h-5 text-text stroke-2" />
                 </button>
@@ -485,9 +501,9 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
           <OfficialFileIcon category={fileInfo.category} className="w-4 h-4 shrink-0 drop-shadow-xs" />
           <span
             className="text-xs font-medium text-text truncate block group-hover/card:text-info transition-colors"
-            title={attachment.filename}
+            title={displayFilename}
           >
-            {attachment.filename || t('attachment.document')}
+            {displayFilename}
           </span>
         </div>
 
@@ -505,7 +521,8 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
               onClick={handleClickSave}
               disabled={saving}
               title={t('attachment.saveAs')}
-              className="p-1 rounded-md hover:bg-input text-text-muted hover:text-info transition-colors cursor-pointer"
+              aria-label={t('attachment.saveAs')}
+              className="pointer-events-auto p-1 rounded-md hover:bg-input text-text-muted hover:text-info transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
             >
               {savedSuccess ? (
                 <CheckIcon className="w-3.5 h-3.5 text-success stroke-2" />
@@ -515,6 +532,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
             </button>
           )}
         </div>
+      </div>
       </div>
     </div>
   )

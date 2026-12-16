@@ -1,7 +1,7 @@
 // src/components/EmailsHeader.tsx
 // Top navigation header: provider SVG on the left, clean circular profile avatar on the right with account switcher
 
-import React, { useState, useRef, useEffect } from 'react'
+import React, { useState, useRef, useEffect, useId } from 'react'
 import {
   PlusIcon,
   TrashIcon,
@@ -24,6 +24,7 @@ import {
 import { emailApi } from '../services/api'
 import { gmailPaletteColor } from '../services/gmail-palette'
 import { ConfirmDialog } from './ConfirmDialog'
+import { OVERLAY_PRIORITY, useOverlayLayer } from '../hooks/useOverlayLayer'
 
 interface EmailsHeaderProps {
   accounts: PublicEmailAccount[]
@@ -53,7 +54,9 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
   const [pendingRemoval, setPendingRemoval] = useState<{ id: string; email: string; active: boolean } | null>(null)
   const { locale, t } = useExtensionLocale()
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const profileButtonRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const dropdownId = useId()
 
   const activeAccount = accounts.find((a) => a.id === activeAccountId) || accounts[0]
   const providerId: ProviderId = activeAccount
@@ -114,6 +117,19 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
       cancelled = true
     }
   }, [accounts.map((a) => `${a.id}:${a.email || ''}`).join(',')])
+
+  // Escape closes only this popover (and returns focus to the profile button)
+  // through the shared overlay stack.
+  useOverlayLayer({
+    active: dropdownOpen,
+    priority: OVERLAY_PRIORITY.dropdown,
+    onEscape: () => {
+      setDropdownOpen(false)
+      return true
+    },
+    restoreFocus: true,
+    restoreFocusRef: profileButtonRef
+  })
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -202,8 +218,9 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
               <button
                 type="button"
                 onClick={() => onSearchChange('')}
-                className="text-text-muted hover:text-text p-0.5 rounded-full cursor-pointer transition-colors"
+                className="text-text-muted hover:text-text p-0.5 rounded-full cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                 title={t('header.search.clear')}
+                aria-label={t('header.search.clear')}
               >
                 <XMarkIcon className="w-3.5 h-3.5" />
               </button>
@@ -218,16 +235,22 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="p-2 rounded-full hover:bg-input text-text-muted hover:text-text transition-colors cursor-pointer"
+            className="p-2 rounded-full hover:bg-input text-text-muted hover:text-text transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
             title={t('settings.title')}
+            aria-label={t('settings.title')}
           >
             <Cog6ToothIcon className="w-5 h-5" />
           </button>
         )}
         <button
+          ref={profileButtonRef}
           type="button"
           onClick={() => setDropdownOpen((prev) => !prev)}
-          className="relative rounded-full outline-none focus:outline-none group cursor-pointer transition-transform active:scale-95 block"
+          aria-haspopup="dialog"
+          aria-expanded={dropdownOpen}
+          aria-controls={dropdownId}
+          aria-label={`${activeAccount?.name || activeAccount?.email || t('header.profile.alt')} (${t('header.profile.switch')})`}
+          className="relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-offset-2 group cursor-pointer transition-transform active:scale-95 block"
           title={`${activeAccount?.name || activeAccount?.email || t('header.profile.alt')} (${t('header.profile.switch')})`}
         >
           {activeAvatar ? (
@@ -250,18 +273,25 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
 
         {/* Profile Dropdown Popover */}
         {dropdownOpen && (
-          <div className="absolute right-0 top-full mt-2.5 w-80 rounded-2xl bg-card border border-border shadow-2xl p-3.5 z-50 text-xs space-y-3 animate-in fade-in zoom-in-95 duration-100">
+          <div
+            id={dropdownId}
+            role="dialog"
+            aria-label={t('header.profile.alt')}
+            className="absolute right-0 top-full mt-2.5 w-80 rounded-2xl bg-card border border-border shadow-2xl p-3.5 z-50 text-xs space-y-3 animate-in fade-in zoom-in-95 duration-100"
+          >
             {/* Active Account Info Card */}
             {activeAccount && (
               <div className="p-3 rounded-xl bg-input/40 border border-border flex items-center gap-3 relative group/avatar">
                 {/* Clickable avatar with change photo icon */}
-                <div
+                <button
+                  type="button"
                   onClick={() => {
                     uploadTargetRef.current = activeAccount?.id || null
                     fileInputRef.current?.click()
                   }}
-                  className="relative cursor-pointer shrink-0"
+                  className="group/avatar relative cursor-pointer shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info focus-visible:ring-offset-2"
                   title={t('header.avatar.change')}
+                  aria-label={t('header.avatar.change')}
                 >
                   {activeAvatar ? (
                     <img
@@ -279,10 +309,10 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
                       {activeInitial}
                     </div>
                   )}
-                  <div className="absolute inset-0 bg-black/40 rounded-full opacity-0 group-hover/avatar:opacity-100 flex items-center justify-center transition-opacity text-white">
+                  <div className="absolute inset-0 bg-black/40 rounded-full opacity-0 group-hover/avatar:opacity-100 group-focus-within/avatar:opacity-100 flex items-center justify-center transition-opacity text-white">
                     <CameraIcon className="w-4 h-4" />
                   </div>
-                </div>
+                </button>
 
                 <div className="flex-1 min-w-0">
                   <div className="font-bold text-text truncate text-sm">
@@ -311,38 +341,43 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
                       return (
                         <div
                           key={acc.id}
-                          onClick={() => {
-                            onSelectAccount(acc.id)
-                            setDropdownOpen(false)
-                          }}
-                          className="group flex items-center justify-between p-2 rounded-xl hover:bg-input border border-transparent hover:border-border cursor-pointer transition-colors"
+                          className="group relative flex items-center justify-between rounded-xl hover:bg-input border border-transparent hover:border-border transition-colors"
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            {accAvatar ? (
-                              <img
-                                src={accAvatar}
-                                alt={acc.email}
-                                className="w-8 h-8 rounded-full object-cover shrink-0 shadow-xs"
-                                loading="eager"
-                                decoding="async"
-                              />
-                            ) : (
-                              <div
-                                className="w-8 h-8 rounded-full font-bold text-white text-xs flex items-center justify-center shrink-0 shadow-xs"
-                                style={{ backgroundColor: accBg }}
-                              >
-                                {initial}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectAccount(acc.id)
+                              setDropdownOpen(false)
+                            }}
+                            className="flex flex-1 min-w-0 items-center gap-2.5 rounded-xl p-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-info"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {accAvatar ? (
+                                <img
+                                  src={accAvatar}
+                                  alt={acc.email}
+                                  className="w-8 h-8 rounded-full object-cover shrink-0 shadow-xs"
+                                  loading="eager"
+                                  decoding="async"
+                                />
+                              ) : (
+                                <div
+                                  className="w-8 h-8 rounded-full font-bold text-white text-xs flex items-center justify-center shrink-0 shadow-xs"
+                                  style={{ backgroundColor: accBg }}
+                                >
+                                  {initial}
+                                </div>
+                              )}
+                              <div className="flex flex-col min-w-0 text-left">
+                                <span className="font-medium text-text truncate max-w-[150px]">
+                                  {acc.name || acc.email}
+                                </span>
+                                <span className="text-[10px] text-text-muted truncate max-w-[150px]">
+                                  {acc.email}
+                                </span>
                               </div>
-                            )}
-                            <div className="flex flex-col min-w-0 text-left">
-                              <span className="font-medium text-text truncate max-w-[150px]">
-                                {acc.name || acc.email}
-                              </span>
-                              <span className="text-[10px] text-text-muted truncate max-w-[150px]">
-                                {acc.email}
-                              </span>
                             </div>
-                          </div>
+                          </button>
 
                           <button
                             type="button"
@@ -351,8 +386,9 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
                               setDropdownOpen(false)
                               setPendingRemoval({ id: acc.id, email: acc.email, active: false })
                             }}
-                            className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg hover:bg-card text-text-muted hover:text-text transition-all"
+                            className="mr-2 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 p-1.5 rounded-lg hover:bg-card text-text-muted hover:text-text transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                             title={t('header.accounts.remove')}
+                            aria-label={t('header.accounts.remove')}
                           >
                             <TrashIcon className="w-3.5 h-3.5" />
                           </button>

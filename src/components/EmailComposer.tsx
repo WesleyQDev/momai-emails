@@ -50,6 +50,7 @@ class LocalFallbackStore {
 const ScopedHistoryStore = (sdk as any)?.ScopedHistoryStore || (typeof window !== 'undefined' && (window as any).MomAISDK?.ScopedHistoryStore) || LocalFallbackStore
 import ContextMenu from './ContextMenu'
 import { getHostOverlayRoot } from './overlay-root'
+import { OVERLAY_PRIORITY, useOverlayLayer } from '../hooks/useOverlayLayer'
 import { useExtensionLocale } from '../services/i18n'
 import { closeAndSaveDraftInBackground } from '../services/draft'
 import { closeAndSendInBackground } from '../services/send'
@@ -387,6 +388,8 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   // never over the host sidebar/title bar). Read once on mount, like
   // ConfirmDialog, so the portal target never changes mid-session.
   const [overlayRoot] = useState<HTMLElement | null>(() => getHostOverlayRoot())
+  const lightboxRef = useRef<HTMLDivElement>(null)
+  const lightboxCloseRef = useRef<HTMLButtonElement>(null)
   // UI-03: store only the inline image id, never a live DOM node that becomes
   // stale when the editor HTML is refreshed.
   const [selectedInlineImageId, setSelectedInlineImageId] = useState<string | null>(null)
@@ -1158,30 +1161,6 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   const handleCloseSaveDraftRef = useRef(handleCloseSaveDraft)
   handleCloseSaveDraftRef.current = handleCloseSaveDraft
 
-  useEffect(() => {
-    if (!isOpen) return
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        if (previewImage) {
-          setPreviewImage(null)
-        } else if (showToAutofill) {
-          setShowToAutofill(false)
-        } else if (bodyContextMenu || recipientContextMenu) {
-          setBodyContextMenu(null)
-          setRecipientContextMenu(null)
-        } else {
-          handleCloseSaveDraftRef.current()
-        }
-      }
-    }
-
-    window.addEventListener('keydown', handleKeyDown, true)
-    return () => window.removeEventListener('keydown', handleKeyDown, true)
-  }, [isOpen, previewImage, showToAutofill, bodyContextMenu, recipientContextMenu])
-
   const handleDiscard = () => {
     onClose()
   }
@@ -1398,6 +1377,39 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
 
   const totalAttachmentsSize = attachments.reduce((sum, a) => sum + (a.size || 0), 0)
 
+  // Composer is a non-modal dialog: Escape closes only the topmost popover or
+  // the composer itself, while the image lightbox below traps focus as a modal.
+  useOverlayLayer({
+    active: isOpen,
+    priority: OVERLAY_PRIORITY.composer,
+    onEscape: () => {
+      if (showToAutofill) {
+        setShowToAutofill(false)
+      } else if (bodyContextMenu || recipientContextMenu) {
+        setBodyContextMenu(null)
+        setRecipientContextMenu(null)
+      } else {
+        handleCloseSaveDraftRef.current()
+      }
+      return true
+    },
+    initialFocusRef: toInputRef,
+    restoreFocus: true
+  })
+
+  useOverlayLayer({
+    active: isOpen && Boolean(previewImage),
+    priority: OVERLAY_PRIORITY.lightbox,
+    onEscape: () => {
+      setPreviewImage(null)
+      return true
+    },
+    trapFocus: true,
+    containerRef: lightboxRef,
+    initialFocusRef: lightboxCloseRef,
+    restoreFocus: true
+  })
+
   if (!isOpen) return null
 
   // Full-area image lightbox: portalized into the host overlay root (or body
@@ -1407,17 +1419,26 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
     <div
       onClick={() => setPreviewImage(null)}
       className="absolute inset-0 z-[60] bg-bg/80 backdrop-blur-sm flex items-center justify-center p-6 animate-fade-in cursor-zoom-out"
+      role="presentation"
     >
       <div
+        ref={lightboxRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={previewImage.name}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="bg-card border border-border rounded-2xl shadow-glass-lg max-w-2xl max-h-[80vh] overflow-hidden flex flex-col cursor-default animate-scale-up"
+        className="bg-card border border-border rounded-2xl shadow-glass-lg max-w-2xl max-h-[80vh] overflow-hidden flex flex-col cursor-default animate-scale-up outline-none"
       >
         <div className="flex items-center justify-between px-4 py-2.5 bg-sidebar border-b border-border select-none">
           <span className="text-xs font-semibold text-text truncate">{previewImage.name}</span>
           <button
+            ref={lightboxCloseRef}
             type="button"
             onClick={() => setPreviewImage(null)}
-            className="p-1 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors"
+            className="p-1 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+            title={t('composer.close')}
+            aria-label={t('composer.close')}
           >
             <XMarkIcon className="w-4 h-4" />
           </button>
@@ -1439,6 +1460,8 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
+      role="dialog"
+      aria-label={t('composer.newMessage')}
       style={
         isMinimized
           ? { width: 'clamp(260px, 20vw, 320px)', height: 44 }
@@ -1513,8 +1536,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
           <button
             type="button"
             onClick={handleToggleMinimize}
-            className="p-1 rounded hover:bg-input text-text-muted hover:text-text transition-colors"
+            className="p-1 rounded hover:bg-input text-text-muted hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
             title={isMinimized ? t('composer.restore') : t('composer.minimize')}
+            aria-label={isMinimized ? t('composer.restore') : t('composer.minimize')}
           >
             <MinusIcon className="w-3.5 h-3.5" />
           </button>
@@ -1522,8 +1546,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
           <button
             type="button"
             onClick={handleCloseSaveDraft}
-            className="p-1 rounded hover:bg-input text-text-muted hover:text-text transition-colors"
+            className="p-1 rounded hover:bg-input text-text-muted hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
             title={t('composer.close')}
+            aria-label={t('composer.close')}
           >
             <XMarkIcon className="w-3.5 h-3.5" />
           </button>
@@ -1539,8 +1564,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
         >
           {/* Account Selector (From) */}
           <div className="flex items-center px-4 py-2 border-b border-border/40 gap-2 bg-input/10">
-            <span className="text-text-muted font-medium w-12 shrink-0">{t('composer.from')}</span>
+            <label htmlFor="composer-from" className="text-text-muted font-medium w-12 shrink-0">{t('composer.from')}</label>
             <select
+              id="composer-from"
               value={selectedAccountId}
               onChange={(e) => setSelectedAccountId(e.target.value)}
               className="flex-1 bg-transparent border-none text-text text-xs outline-none focus:outline-none cursor-pointer"
@@ -1555,9 +1581,10 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
 
           {/* To Field with Autocomplete */}
           <div className="flex items-center px-4 py-2 border-b border-border/40 gap-2 relative">
-            <span className="text-text-muted font-medium w-12 shrink-0">{t('composer.to')}</span>
+            <label htmlFor="composer-to" className="text-text-muted font-medium w-12 shrink-0">{t('composer.to')}</label>
             <input
               ref={toInputRef}
+              id="composer-to"
               type="email"
               required
               autoComplete="off"
@@ -1600,28 +1627,33 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                 {filteredRecipients.map((item) => (
                   <div
                     key={item.email}
-                    onClick={() => {
-                      setTo(item.email)
-                      setShowToAutofill(false)
-                    }}
                     onContextMenu={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
                       setRecipientContextMenu({ visible: true, x: e.clientX, y: e.clientY, email: item.email })
                     }}
-                    className="flex items-center justify-between px-3 py-2 cursor-pointer hover:bg-input transition-colors group select-none text-xs"
+                    className="group relative flex items-center justify-between hover:bg-input transition-colors select-none text-xs"
                   >
-                    <div className="flex items-center gap-2 truncate">
-                      <div className="w-5 h-5 rounded-full bg-sidebar flex items-center justify-center shrink-0 border border-border/60">
-                        <UserIcon className="w-3 h-3 text-text-muted" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTo(item.email)
+                        setShowToAutofill(false)
+                      }}
+                      className="flex flex-1 min-w-0 items-center gap-2 px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-info"
+                    >
+                      <div className="flex items-center gap-2 truncate">
+                        <div className="w-5 h-5 rounded-full bg-sidebar flex items-center justify-center shrink-0 border border-border/60">
+                          <UserIcon className="w-3 h-3 text-text-muted" />
+                        </div>
+                        <div className="truncate">
+                          <span className="font-medium text-text">{item.email}</span>
+                          {item.name && (
+                            <span className="text-[10px] text-text-muted ml-1.5 font-normal">({item.name})</span>
+                          )}
+                        </div>
                       </div>
-                      <div className="truncate">
-                        <span className="font-medium text-text">{item.email}</span>
-                        {item.name && (
-                          <span className="text-[10px] text-text-muted ml-1.5 font-normal">({item.name})</span>
-                        )}
-                      </div>
-                    </div>
+                    </button>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1630,7 +1662,8 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                         setRecentRecipients(updated)
                       }}
                       title={t('composer.autofill.delete')}
-                      className="p-1 rounded text-text-muted hover:text-error opacity-0 group-hover:opacity-100 transition-opacity"
+                      aria-label={t('composer.autofill.delete')}
+                      className="mr-2 p-1 rounded text-text-muted hover:text-error opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                     >
                       <TrashIcon className="w-3.5 h-3.5" />
                     </button>
@@ -1643,9 +1676,11 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
           {/* Optional Cc Field */}
           {showCc && (
             <div className="flex items-center px-4 py-2 border-b border-border/40 gap-2 animate-fade-in">
-              <span className="text-text-muted font-medium w-12 shrink-0">{t('composer.cc')}</span>
+              <label htmlFor="composer-cc" className="text-text-muted font-medium w-12 shrink-0">{t('composer.cc')}</label>
               <input
+                id="composer-cc"
                 type="text"
+                autoComplete="off"
                 value={cc}
                 onChange={(e) => setCc(e.target.value)}
                 placeholder={t('composer.ccPlaceholder')}
@@ -1657,9 +1692,11 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
           {/* Optional Bcc Field */}
           {showBcc && (
             <div className="flex items-center px-4 py-2 border-b border-border/40 gap-2 animate-fade-in">
-              <span className="text-text-muted font-medium w-12 shrink-0">{t('composer.bcc')}</span>
+              <label htmlFor="composer-bcc" className="text-text-muted font-medium w-12 shrink-0">{t('composer.bcc')}</label>
               <input
+                id="composer-bcc"
                 type="text"
+                autoComplete="off"
                 value={bcc}
                 onChange={(e) => setBcc(e.target.value)}
                 placeholder={t('composer.bccPlaceholder')}
@@ -1670,8 +1707,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
 
           {/* Subject Field */}
           <div className="flex items-center px-4 py-2 border-b border-border/40 gap-2">
-            <span className="text-text-muted font-medium w-12 shrink-0">{t('composer.subject')}</span>
+            <label htmlFor="composer-subject" className="text-text-muted font-medium w-12 shrink-0">{t('composer.subject')}</label>
             <AutocompleteInput
+              id="composer-subject"
               type="text"
               value={subject}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSubject(e.target.value)}
@@ -1701,6 +1739,10 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
             <div
               ref={editorRef}
               contentEditable
+              role="textbox"
+              aria-multiline="true"
+              aria-label={t('composer.bodyLabel')}
+              data-placeholder={t('composer.bodyPlaceholder')}
               suppressContentEditableWarning
               onClick={handleEditorClick}
               onKeyDown={handleEditorKeyDown}
@@ -1743,7 +1785,6 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                 overflowX: 'hidden'
               }}
               className="w-full flex-1 bg-transparent text-text outline-none focus:outline-none ring-0 focus:ring-0 border-none text-xs leading-relaxed font-sans cursor-text [&:empty]:before:content-[attr(data-placeholder)] [&:empty]:before:text-text-muted [&:empty]:before:pointer-events-none"
-              data-placeholder={t('composer.bodyPlaceholder')}
             />
           </div>
 
@@ -1774,20 +1815,22 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                     >
                       {/* Image Thumbnail or File Icon */}
                       {isImage && att.previewUrl ? (
-                        <div
+                        <button
+                          type="button"
                           onClick={() => setPreviewImage({ url: att.previewUrl!, name: att.filename })}
-                          className="w-9 h-9 rounded-lg overflow-hidden bg-sidebar shrink-0 border border-border/40 cursor-pointer relative group/thumb"
-                           title={t('composer.preview.clickToEnlarge')}
+                          title={t('composer.preview.clickToEnlarge')}
+                          aria-label={`${att.filename} — ${t('composer.preview.clickToEnlarge')}`}
+                          className="group/thumb w-9 h-9 rounded-lg overflow-hidden bg-sidebar shrink-0 border border-border/40 cursor-pointer relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                         >
                           <img
                             src={att.previewUrl}
                             alt={att.filename}
                             className="w-full h-full object-cover"
                           />
-                          <div className="absolute inset-0 bg-bg/50 opacity-0 group-hover/thumb:opacity-100 flex items-center justify-center transition-opacity text-text">
+                          <div className="absolute inset-0 bg-bg/50 opacity-0 group-hover/thumb:opacity-100 group-focus-within/thumb:opacity-100 group-focus/thumb:opacity-100 flex items-center justify-center transition-opacity text-text">
                             <EyeIcon className="w-3.5 h-3.5" />
                           </div>
-                        </div>
+                        </button>
                       ) : (
                         <div className="w-9 h-9 rounded-lg bg-sidebar flex items-center justify-center shrink-0 border border-border/40">
                           <OfficialFileIcon category={fileInfo.category} className="w-4 h-4" />
@@ -1843,8 +1886,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isProcessingAttachments}
-                className="p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-input transition-colors"
+                className="p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-input transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                 title={t('composer.attachFiles')}
+                aria-label={t('composer.attachFiles')}
               >
                 <PaperClipIcon className="w-4 h-4" />
               </button>
@@ -1854,8 +1898,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
                 type="button"
                 onClick={() => imageInputInlineRef.current?.click()}
                 disabled={isProcessingAttachments}
-                className="p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-input transition-colors"
+                className="p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-input transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                 title={t('composer.insertImage')}
+                aria-label={t('composer.insertImage')}
               >
                 <PhotoIcon className="w-4 h-4" />
               </button>
@@ -1882,8 +1927,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
             <button
               type="button"
               onClick={handleDiscard}
-              className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors"
+              className="p-1.5 rounded-lg hover:bg-input text-text-muted hover:text-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
               title={t('composer.discard')}
+              aria-label={t('composer.discard')}
             >
               <TrashIcon className="w-4 h-4" />
             </button>

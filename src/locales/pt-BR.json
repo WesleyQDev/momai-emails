@@ -307,5 +307,12 @@
   "connect.gmailFaq.step2Item2": "No campo **“Nome do app”** digite **MomAI** e clique em **Criar** ou **Gerar**.",
   "connect.gmailFaq.step2Item3": "Copie os **16 caracteres** mostrados (ex.: `abcd efgh ijkl mnop`) — você pode colar com ou sem espaços no campo “Senha de Aplicativo” acima. Guarde em local seguro; o Google só mostra essa senha uma vez.",
   "connect.gmailFaq.step2Guide": "📘 Guia oficial (pt-BR): [Fazer login com senhas de app](https://support.google.com/accounts/answer/185839?hl=pt-BR)",
-  "connect.gmailFaq.shortcut": "Atalho alternativo: você também pode ir em [myaccount.google.com/security](https://myaccount.google.com/security) → “Como fazer login no Google” → “Verificação em duas etapas”."
+  "connect.gmailFaq.shortcut": "Atalho alternativo: você também pode ir em [myaccount.google.com/security](https://myaccount.google.com/security) → “Como fazer login no Google” → “Verificação em duas etapas”.",
+  "connect.showPassword": "Mostrar senha",
+  "connect.hidePassword": "Ocultar senha",
+  "connect.imapPort": "Porta IMAP",
+  "connect.smtpPort": "Porta SMTP",
+  "list.openEmail": "Abrir e-mail: {subject}",
+  "list.selectEmail": "Selecionar e-mail: {subject}",
+  "composer.bodyLabel": "Corpo da mensagem"
 }

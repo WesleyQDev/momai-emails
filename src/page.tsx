@@ -43,6 +43,7 @@ import { useAccounts } from './hooks/useAccounts'
 import { useFolders } from './hooks/useFolders'
 import { useRealtimeEvents } from './hooks/useRealtimeEvents'
 import { useMessageActions } from './hooks/useMessageActions'
+import { OVERLAY_PRIORITY, useOverlayLayer } from './hooks/useOverlayLayer'
 
 export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsActive = true }) => {
   const isActive = useExtensionVisibility(propIsActive, 'momai-emails')
@@ -1173,24 +1174,28 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     return false
   }
 
-  // Handle Escape key globally in page for reader back, settings close, or cancel add-account
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (isComposeOpen) return
-        if (isAddingAccount && accounts.length > 0) {
-          setIsAddingAccount(false)
-        } else if (showSettings) {
-          setShowSettings(false)
-        } else if (selectedEmail) {
-          openSequenceRef.current++
-          setSelectedEmail(null)
-        }
+  // Escape is handled by the shared overlay stack: this page layer only runs
+  // when no dialog, popover or menu above it consumed the key.
+  useOverlayLayer({
+    priority: OVERLAY_PRIORITY.page,
+    onEscape: () => {
+      if (isComposeOpen) return true
+      if (isAddingAccount && accounts.length > 0) {
+        setIsAddingAccount(false)
+        return true
       }
+      if (showSettings) {
+        setShowSettings(false)
+        return true
+      }
+      if (selectedEmail) {
+        openSequenceRef.current++
+        setSelectedEmail(null)
+        return true
+      }
+      return false
     }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isComposeOpen, isAddingAccount, accounts.length, showSettings, selectedEmail])
+  })
 
   // While the first account load is pending, hold a loading view so a slow
   // worker never flashes the provider onboarding view over a real inbox.

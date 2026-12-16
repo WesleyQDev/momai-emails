@@ -116,6 +116,34 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
   }
 }
 
+export interface ProviderServerPreset {
+  imapHost: string
+  imapPort: string
+  imapSecure: boolean
+  smtpHost: string
+  smtpPort: string
+  smtpSecure: boolean
+  smtpRequireTLS: boolean
+}
+
+/**
+ * Complete server form preset (hosts, string ports and SSL/STARTTLS flags)
+ * derived from a provider preset. Shared by provider selection and e-mail
+ * auto-detection so both apply the exact same fields.
+ */
+export function getProviderServerPreset(id: ProviderId): ProviderServerPreset {
+  const preset = PROVIDERS[id]
+  return {
+    imapHost: preset.imap.host,
+    imapPort: String(preset.imap.port),
+    imapSecure: preset.imap.secure,
+    smtpHost: preset.smtp.host,
+    smtpPort: String(preset.smtp.port),
+    smtpSecure: preset.smtp.secure,
+    smtpRequireTLS: preset.smtp.requireTLS ?? true
+  }
+}
+
 /**
  * Return the provider preset with user-facing strings localized.
  * Static PROVIDERS values stay as pt-BR defaults for worker compatibility.

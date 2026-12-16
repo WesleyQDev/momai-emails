@@ -13,7 +13,7 @@ import {
   UserIcon
 } from '@heroicons/react/24/outline'
 import { GmailIcon, OutlookIcon, YahooIcon, CustomMailIcon } from './ProviderIcons'
-import { PROVIDERS, ProviderId, detectProviderFromEmail, getLocalizedProvider } from '../services/providers'
+import { PROVIDERS, ProviderId, detectProviderFromEmail, getLocalizedProvider, getProviderServerPreset } from '../services/providers'
 import { useExtensionLocale, type ExtensionLocale } from '../services/i18n'
 import { emailApi } from '../services/api'
 import { clampMenuPosition } from './overlay-root'
@@ -224,12 +224,13 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
   const [rememberCredentials, setRememberCredentials] = useState(true)
   const [notifyOnNewEmails, setNotifyOnNewEmails] = useState(false)
 
-  // Custom IMAP/SMTP fields
+  // Custom IMAP/SMTP fields. Ports stay as strings until submit so clearing
+  // the field does not silently become 0.
   const [imapHost, setImapHost] = useState('')
-  const [imapPort, setImapPort] = useState(993)
+  const [imapPort, setImapPort] = useState('993')
   const [imapSecure, setImapSecure] = useState(true)
   const [smtpHost, setSmtpHost] = useState('')
-  const [smtpPort, setSmtpPort] = useState(587)
+  const [smtpPort, setSmtpPort] = useState('587')
   const [smtpSecure, setSmtpSecure] = useState(false)
   const [smtpRequireTLS, setSmtpRequireTLS] = useState(true)
 
@@ -279,19 +280,24 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
     return () => document.removeEventListener('click', handleClickOutside)
   }, [])
 
+  // Single source for applying a provider preset, including secure/STARTTLS
+  // flags, shared by the provider grid and email auto-detection.
+  const applyProviderPreset = (provId: ProviderId) => {
+    if (!PROVIDERS[provId]) return
+    const next = getProviderServerPreset(provId)
+    setImapHost(next.imapHost)
+    setImapPort(next.imapPort)
+    setImapSecure(next.imapSecure)
+    setSmtpHost(next.smtpHost)
+    setSmtpPort(next.smtpPort)
+    setSmtpSecure(next.smtpSecure)
+    setSmtpRequireTLS(next.smtpRequireTLS)
+  }
+
   const handleSelectProvider = (provId: ProviderId) => {
     setSelectedProvider(provId)
     setError(null)
-    const preset = PROVIDERS[provId]
-    if (preset) {
-      setImapHost(preset.imap.host)
-      setImapPort(preset.imap.port)
-      setImapSecure(preset.imap.secure)
-      setSmtpHost(preset.smtp.host)
-      setSmtpPort(preset.smtp.port)
-      setSmtpSecure(preset.smtp.secure)
-      setSmtpRequireTLS(preset.smtp.requireTLS ?? true)
-    }
+    applyProviderPreset(provId)
   }
 
   const handleEmailChange = (newEmail: string) => {
@@ -300,13 +306,7 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
     if (selectedProvider === 'custom') {
       const detected = detectProviderFromEmail(newEmail)
       if (detected && detected !== 'custom') {
-        const preset = PROVIDERS[detected]
-        if (preset) {
-          setImapHost(preset.imap.host)
-          setImapPort(preset.imap.port)
-          setSmtpHost(preset.smtp.host)
-          setSmtpPort(preset.smtp.port)
-        }
+        applyProviderPreset(detected)
       }
     }
   }
@@ -317,12 +317,12 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
     if (profile.name) setName(profile.name)
     if (profile.imap) {
       if (profile.imap.host) setImapHost(profile.imap.host)
-      if (profile.imap.port) setImapPort(profile.imap.port)
+      if (profile.imap.port) setImapPort(String(profile.imap.port))
       if (typeof profile.imap.secure === 'boolean') setImapSecure(profile.imap.secure)
     }
     if (profile.smtp) {
       if (profile.smtp.host) setSmtpHost(profile.smtp.host)
-      if (profile.smtp.port) setSmtpPort(profile.smtp.port)
+      if (profile.smtp.port) setSmtpPort(String(profile.smtp.port))
       if (typeof profile.smtp.secure === 'boolean') setSmtpSecure(profile.smtp.secure)
       if (typeof profile.smtp.requireTLS === 'boolean') setSmtpRequireTLS(profile.smtp.requireTLS)
     }
@@ -387,7 +387,9 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
       const payload: any = {
         name: name.trim() || email.split('@')[0],
         email: email.trim(),
-        password: password.trim(),
+        // Clear the password field exactly as typed (app passwords may contain
+        // significant spaces); only the email/name are trimmed.
+        password,
         provider: selectedProvider,
         rememberPassword: rememberCredentials
       }
@@ -614,14 +616,15 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* 1. Email with Autocomplete Dropdown */}
           <div className="relative">
-            <label className="block text-xs font-semibold text-text mb-1.5">
+            <label htmlFor="connect-email" className="block text-xs font-semibold text-text mb-1.5">
               {t('connect.email')}
             </label>
             <input
               ref={emailInputRef}
+              id="connect-email"
               type="email"
               required
-              autoComplete="off"
+              autoComplete="email"
               placeholder={t(
                 selectedProvider === 'gmail'
                   ? 'connect.emailPlaceholder.gmail'
@@ -646,28 +649,34 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
                 {suggestions.map((item) => (
                   <div
                     key={item.id}
-                    onClick={() => void handleSelectSuggestion(item)}
                     onContextMenu={(e) => handleItemContextMenu(e, item.id)}
-                    className="flex items-center justify-between px-3.5 py-2.5 cursor-pointer hover:bg-input transition-colors group text-xs select-none"
+                    className="group relative flex items-center justify-between hover:bg-input transition-colors text-xs select-none"
                   >
-                    <div className="flex items-center gap-2.5 truncate">
-                      <div className="w-6 h-6 rounded-full bg-sidebar flex items-center justify-center shrink-0 border border-border/60">
-                        <UserIcon className="w-3.5 h-3.5 text-text-muted" />
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectSuggestion(item)}
+                      className="flex flex-1 min-w-0 items-center gap-2.5 px-3.5 py-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                    >
+                      <div className="flex items-center gap-2.5 truncate">
+                        <div className="w-6 h-6 rounded-full bg-sidebar flex items-center justify-center shrink-0 border border-border/60">
+                          <UserIcon className="w-3.5 h-3.5 text-text-muted" />
+                        </div>
+                        <div className="truncate">
+                          <span className="font-medium text-text block truncate">{item.email}</span>
+                          {item.name && (
+                            <span className="text-[10px] text-text-muted block truncate">{item.name}</span>
+                          )}
+                        </div>
                       </div>
-                      <div className="truncate">
-                        <span className="font-medium text-text block truncate">{item.email}</span>
-                        {item.name && (
-                          <span className="text-[10px] text-text-muted block truncate">{item.name}</span>
-                        )}
-                      </div>
-                    </div>
+                    </button>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0 pr-3.5">
                       <button
                         type="button"
                         onClick={(e) => handleDeleteSuggestion(item.id, e)}
                         title={t('connect.autofill.delete')}
-                        className="p-1 rounded-md text-text-muted hover:text-accent hover:bg-sidebar transition-colors opacity-0 group-hover:opacity-100"
+                        aria-label={t('connect.autofill.delete')}
+                        className="p-1 rounded-md text-text-muted hover:text-accent hover:bg-sidebar transition-colors opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
                       >
                         <TrashIcon className="w-3.5 h-3.5" />
                       </button>
@@ -681,7 +690,7 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
           {/* 2. Password with generous left padding */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <label className="block text-xs font-semibold text-text">
+              <label htmlFor="connect-password" className="block text-xs font-semibold text-text">
                 {t('connect.password')}
               </label>
               {preset.appPasswordHelpUrl && (
@@ -698,8 +707,10 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
             </div>
             <div className="relative">
               <input
+                id="connect-password"
                 type={showPassword ? 'text' : 'password'}
                 required
+                autoComplete="current-password"
                 placeholder={t(
                   selectedProvider === 'gmail'
                     ? 'connect.gmailPasswordPlaceholder'
@@ -712,7 +723,10 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text p-1"
+                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info cursor-pointer"
+                title={showPassword ? t('connect.hidePassword') : t('connect.showPassword')}
+                aria-label={showPassword ? t('connect.hidePassword') : t('connect.showPassword')}
+                aria-pressed={showPassword}
               >
                 {showPassword ? <EyeSlashIcon className="w-4 h-4" /> : <EyeIcon className="w-4 h-4" />}
               </button>
@@ -721,11 +735,13 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
 
           {/* 3. Display Name (opcional) */}
           <div>
-            <label className="block text-xs font-semibold text-text mb-1.5">
+            <label htmlFor="connect-display-name" className="block text-xs font-semibold text-text mb-1.5">
               {t('connect.displayName')} <span className="text-text-muted font-normal">{t('connect.optional')}</span>
             </label>
             <input
+              id="connect-display-name"
               type="text"
+              autoComplete="name"
               placeholder={t('connect.displayNamePlaceholder')}
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -743,8 +759,9 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* IMAP */}
                 <div className="space-y-2">
-                  <span className="text-[11px] font-semibold text-accent block">{t('connect.imap')}</span>
+                  <label htmlFor="connect-imap-host" className="text-[11px] font-semibold text-accent block">{t('connect.imap')}</label>
                   <input
+                    id="connect-imap-host"
                     type="text"
                     placeholder="imap.seudominio.com"
                     value={imapHost}
@@ -754,10 +771,16 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
                   />
                   <div className="flex items-center gap-3">
                     <input
+                      id="connect-imap-port"
                       type="number"
+                      inputMode="numeric"
+                      aria-label={t('connect.imapPort')}
                       placeholder="993"
+                      min={1}
+                      max={65535}
+                      required
                       value={imapPort}
-                      onChange={(e) => setImapPort(Number(e.target.value))}
+                      onChange={(e) => setImapPort(e.target.value)}
                       className="w-24 px-3 py-1.5 rounded-lg bg-input border border-border text-xs text-text"
                     />
                     <label className="flex items-center gap-1.5 text-xs text-text-muted cursor-pointer">
@@ -774,8 +797,9 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
 
                 {/* SMTP */}
                 <div className="space-y-2">
-                  <span className="text-[11px] font-semibold text-accent block">{t('connect.smtp')}</span>
+                  <label htmlFor="connect-smtp-host" className="text-[11px] font-semibold text-accent block">{t('connect.smtp')}</label>
                   <input
+                    id="connect-smtp-host"
                     type="text"
                     placeholder="smtp.seudominio.com"
                     value={smtpHost}
@@ -785,10 +809,16 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
                   />
                   <div className="flex items-center gap-3">
                     <input
+                      id="connect-smtp-port"
                       type="number"
+                      inputMode="numeric"
+                      aria-label={t('connect.smtpPort')}
                       placeholder="587"
+                      min={1}
+                      max={65535}
+                      required
                       value={smtpPort}
-                      onChange={(e) => setSmtpPort(Number(e.target.value))}
+                      onChange={(e) => setSmtpPort(e.target.value)}
                       className="w-24 px-3 py-1.5 rounded-lg bg-input border border-border text-xs text-text"
                     />
                     <label className="flex items-center gap-1.5 text-xs text-text-muted cursor-pointer">
