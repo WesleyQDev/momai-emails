@@ -4,17 +4,18 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('momai:sdk', () => ({ default: {} }))
 
+import { YahooMailWordmark } from '../src/components/ProviderIcons'
+import { EmailsHeader } from '../src/components/EmailsHeader'
+
 describe('Yahoo header branding', () => {
-  it('renders the official Yahoo Mail wordmark', async () => {
-    const { YahooMailWordmark } = await import('../src/components/ProviderIcons')
+  it('renders the official Yahoo Mail wordmark', () => {
     const markup = renderToStaticMarkup(createElement(YahooMailWordmark))
     expect(markup).toContain('0 0 140 25')
     expect(markup).toContain('#7D2EFF')
     expect(markup).toContain('height="22"')
   })
 
-  it('shows only the wordmark for Yahoo accounts in the header', async () => {
-    const { EmailsHeader } = await import('../src/components/EmailsHeader')
+  it('shows only the wordmark for Yahoo accounts in the header', () => {
     const accounts = [
       {
         id: 'yahoo-1',
@@ -45,8 +46,7 @@ describe('Yahoo header branding', () => {
     expect(markup).not.toContain('#6001D2')
   })
 
-  it('keeps the default provider icon and name for Gmail accounts', async () => {
-    const { EmailsHeader } = await import('../src/components/EmailsHeader')
+  it('keeps the default provider icon and name for Gmail accounts', () => {
     const accounts = [
       {
         id: 'gmail-1',
