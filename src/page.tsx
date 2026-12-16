@@ -13,6 +13,7 @@ import {
   dedupeFoldersByRole,
   getStarredMessages,
   isDraftsFolder,
+  isSentFolder,
   isVirtualStarredFolder,
   resolveDraftsPath,
   isInboxFolder
@@ -300,6 +301,10 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
     }
     return getStarredMessages(collected)
   }, [])
+
+  const activeFolderRole = folders.find(
+    (f) => f.path.toLowerCase() === activeFolder.toLowerCase()
+  )?.role
 
   const isDraftsFolderPath = (folderPath: string, folderList: EmailFolder[] = folders): boolean => {
     const match = folderList.find((f) => f.path.toLowerCase() === folderPath.toLowerCase())
@@ -1133,7 +1138,7 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
         }
       }
       // Refresh current folder if in sent folder
-      if (activeFolder.toLowerCase().includes('sent') || activeFolder.toLowerCase().includes('enviad')) {
+      if (isSentFolder(activeFolder, activeFolderRole)) {
         loadEmails(activeFolder, activeAccountId || undefined)
       }
     } else {
@@ -1298,7 +1303,10 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
           <EmailReader
             email={selectedEmail}
             threadMessages={getThreadMessagesForEmail(messages, selectedEmail, {
-              groupBySender: !/sent|enviad|draft|rascunh/i.test(activeFolder),
+              groupBySender: !(
+                isSentFolder(activeFolder, activeFolderRole) ||
+                isDraftsFolder(activeFolder, activeFolderRole)
+              ),
               selfAddress: accounts.find((a) => a.id === activeAccountId)?.email
             })}
             onSelectThreadEmail={handleSelectEmail}

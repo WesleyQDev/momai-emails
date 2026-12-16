@@ -2,6 +2,8 @@
 // Draft guard helpers: decide whether closing the composer must save a draft.
 
 import type { EmailMessage, OutgoingAttachment } from './types'
+import { closeAndRunInBackground } from './background'
+import { defaultStore, type KeyValueStore } from './storage'
 
 export interface DraftContent {
   to?: string
@@ -56,25 +58,7 @@ export function closeAndSaveDraftInBackground(
     onClose()
     return false
   }
-  onClose()
-  try {
-    const pending = save()
-    if (pending && typeof (pending as Promise<unknown>).catch === 'function') {
-      ;(pending as Promise<unknown>).catch((err: unknown) => {
-        try {
-          onError?.(err)
-        } catch {
-          // Error reporting must never throw back into the background task.
-        }
-      })
-    }
-  } catch (err: unknown) {
-    try {
-      onError?.(err)
-    } catch {
-      // Ignore reporting errors.
-    }
-  }
+  closeAndRunInBackground(onClose, save, { onError })
   return true
 }
 
@@ -127,26 +111,7 @@ export function removePendingDrafts(messages: EmailMessage[], pendingIds: string
 const KNOWN_DRAFTS_STORAGE_KEY = 'momai-emails-known-draft-ids'
 const MAX_KNOWN_DRAFTS_PER_ACCOUNT = 300
 
-// In-memory fallback for non-browser runtimes (tests, workers).
-const memoryLedger = new Map<string, string[]>()
-
-interface LedgerStore {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-}
-
-function getLedgerStore(): LedgerStore | null {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage
-  } catch {
-    // Storage unavailable: fall back to memory below.
-  }
-  return null
-}
-
-function readLedger(): Map<string, string[]> {
-  const store = getLedgerStore()
-  if (!store) return new Map(memoryLedger)
+function readLedger(store: KeyValueStore): Map<string, string[]> {
   try {
     const raw = store.getItem(KNOWN_DRAFTS_STORAGE_KEY)
     if (!raw) return new Map()
@@ -157,15 +122,11 @@ function readLedger(): Map<string, string[]> {
   }
 }
 
-function writeLedger(ledger: Map<string, string[]>): void {
+function writeLedger(store: KeyValueStore, ledger: Map<string, string[]>): void {
   const trimmed = new Map<string, string[]>()
   for (const [accountKey, ids] of ledger) {
     if (ids.length > 0) trimmed.set(accountKey, ids.slice(-MAX_KNOWN_DRAFTS_PER_ACCOUNT))
   }
-  memoryLedger.clear()
-  for (const [accountKey, ids] of trimmed) memoryLedger.set(accountKey, ids)
-  const store = getLedgerStore()
-  if (!store) return
   try {
     store.setItem(KNOWN_DRAFTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(trimmed)))
   } catch {
@@ -178,28 +139,40 @@ function writeLedger(ledger: Map<string, string[]>): void {
  * (UIDs change when a draft is trashed, message ids do not). Used so
  * trashed drafts keep their badge even when the server drops the flag.
  */
-export function rememberDraftMessage(accountKey: string, messageId?: string | null): void {
+export function rememberDraftMessage(
+  accountKey: string,
+  messageId?: string | null,
+  store: KeyValueStore = defaultStore()
+): void {
   const id = (messageId || '').trim()
   if (!accountKey || !id) return
-  const ledger = readLedger()
+  const ledger = readLedger(store)
   const ids = ledger.get(accountKey) || []
   if (!ids.includes(id)) ids.push(id)
   ledger.set(accountKey, ids)
-  writeLedger(ledger)
+  writeLedger(store, ledger)
 }
 
-export function forgetDraftMessage(accountKey: string, messageId?: string | null): void {
+export function forgetDraftMessage(
+  accountKey: string,
+  messageId?: string | null,
+  store: KeyValueStore = defaultStore()
+): void {
   const id = (messageId || '').trim()
   if (!accountKey || !id) return
-  const ledger = readLedger()
+  const ledger = readLedger(store)
   const ids = (ledger.get(accountKey) || []).filter((entry) => entry !== id)
   if (ids.length > 0) ledger.set(accountKey, ids)
   else ledger.delete(accountKey)
-  writeLedger(ledger)
+  writeLedger(store, ledger)
 }
 
-export function isKnownDraftMessage(accountKey: string, messageId?: string | null): boolean {
+export function isKnownDraftMessage(
+  accountKey: string,
+  messageId?: string | null,
+  store: KeyValueStore = defaultStore()
+): boolean {
   const id = (messageId || '').trim()
   if (!accountKey || !id) return false
-  return (readLedger().get(accountKey) || []).includes(id)
+  return (readLedger(store).get(accountKey) || []).includes(id)
 }

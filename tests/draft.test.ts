@@ -9,6 +9,7 @@ import {
   forgetDraftMessage,
   isKnownDraftMessage
 } from '../src/services/draft'
+import { createMemoryStore } from '../src/services/storage'
 
 describe('draft content guard (close saves, empty does not)', () => {
   it('treats a fully empty composer as no draft', () => {
@@ -148,5 +149,16 @@ describe('known drafts ledger (trashed drafts keep the badge)', () => {
     rememberDraftMessage('acc1', '')
     expect(isKnownDraftMessage('acc1', '')).toBe(false)
     forgetDraftMessage('acc1', '<xyz@mail>')
+  })
+
+  it('keeps the existing storage key and JSON format through the shared store', () => {
+    const store = createMemoryStore()
+    rememberDraftMessage('acc1', '<stored@mail>', store)
+    expect(isKnownDraftMessage('acc1', '<stored@mail>', store)).toBe(true)
+    expect(JSON.parse(store.getItem('momai-emails-known-draft-ids') || '{}')).toEqual({
+      acc1: ['<stored@mail>']
+    })
+    forgetDraftMessage('acc1', '<stored@mail>', store)
+    expect(JSON.parse(store.getItem('momai-emails-known-draft-ids') || '{}')).toEqual({})
   })
 })

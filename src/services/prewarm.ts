@@ -4,7 +4,13 @@
 // ensuring 0ms instant display whenever the user navigates between folders.
 
 import type { EmailFolder, EmailMessage } from './types'
-import { isVirtualStarredFolder } from './folders'
+import {
+  isAllMailFolder,
+  isDraftsFolder,
+  isSentFolder,
+  isVirtualStarredFolder
+} from './folders'
+import { SequentialQueue } from './queue'
 
 /** Pause between two folder fetches so the shared IMAP socket is not flooded. */
 export const PREWARM_THROTTLE_MS = 350
@@ -22,8 +28,8 @@ export function getFolderPriorityWeight(folder: EmailFolder): number {
   const path = (folder.path || '').toLowerCase()
 
   if (role === 'inbox' || name === 'inbox' || path === 'inbox') return 1
-  if (role === 'sent' || name.includes('sent') || name.includes('enviad')) return 2
-  if (role === 'drafts' || name.includes('draft') || name.includes('rascunh')) return 3
+  if (isSentFolder(folder.name, folder.role)) return 2
+  if (isDraftsFolder(folder.name, folder.role)) return 3
   if (role === 'junk' || name.includes('spam') || name.includes('junk')) return 4
   if (role === 'trash' || name.includes('trash') || name.includes('lixeir')) return 5
   if (role === 'archive' || name.includes('archive') || name.includes('arquivo')) return 6
@@ -39,20 +45,7 @@ export function sortFoldersForPrewarm(folders: EmailFolder[]): EmailFolder[] {
     .filter((f) => {
       if (!f || !f.path) return false
       if (isVirtualStarredFolder(f.path, folders)) return false
-      const lower = f.name.toLowerCase().replace(/^\[gmail\]\/?/i, '').trim()
-      const pathLower = f.path.toLowerCase().replace(/^\[gmail\]\/?/i, '').trim()
-      if (
-        f.role === 'all' ||
-        lower === 'all mail' ||
-        lower === 'todos os e-mails' ||
-        lower === 'todos os emails' ||
-        lower === 'all' ||
-        pathLower.includes('all mail') ||
-        pathLower.includes('todos os e-mails') ||
-        pathLower.includes('todos os emails')
-      ) {
-        return false
-      }
+      if (isAllMailFolder(f)) return false
       return true
     })
     .sort((a, b) => getFolderPriorityWeight(a) - getFolderPriorityWeight(b))
@@ -102,10 +95,6 @@ export interface PrewarmTaskOptions {
   maxAttempts?: number
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 /**
  * Session-scoped folder warmer. Calling `start` again with fresh folders for
  * the account that is already being warmed appends only the new folders to the
@@ -114,16 +103,35 @@ function delay(ms: number): Promise<void> {
  */
 export class FolderPrewarmer {
   private currentAccountId: string | null = null
-  private isRunning = false
-  private cancelled = false
-  private generation = 0
   private options: PrewarmTaskOptions | null = null
-  private queue: EmailFolder[] = []
-  private queuedPaths = new Set<string>()
-  private attempts = new Map<string, number>()
+  private readonly queue = new SequentialQueue<EmailFolder>({
+    keyOf: (folder) => folder.path,
+    execute: async (folder, isCurrent) => {
+      const accountId = this.currentAccountId
+      const options = this.options
+      if (!accountId || !options) return false
+      if (options.isCached(folder.path, accountId)) return true
+      const res = await options.fetchEmails(folder.path, accountId)
+      if (!isCurrent()) return false
+      if (res && res.ok && Array.isArray(res.messages)) {
+        options.onFolderLoaded(folder.path, accountId, res.messages)
+        return true
+      }
+      return false
+    },
+    throttleMs: () => {
+      const options = this.options
+      return options && typeof options.throttleMs === 'number' ? options.throttleMs : PREWARM_THROTTLE_MS
+    },
+    maxAttempts: () => {
+      const options = this.options
+      return options && typeof options.maxAttempts === 'number' ? options.maxAttempts : PREWARM_MAX_ATTEMPTS
+    },
+    throttleOnlyWhilePending: false
+  })
 
   public start(options: PrewarmTaskOptions): void {
-    if (this.currentAccountId === options.accountId && this.isRunning) {
+    if (this.currentAccountId === options.accountId && this.queue.isRunning) {
       this.options = options
       this.enqueue(options.folders)
       return
@@ -132,10 +140,8 @@ export class FolderPrewarmer {
     this.reset()
     this.options = options
     this.currentAccountId = options.accountId
-    this.cancelled = false
     this.enqueue(options.folders)
-    this.isRunning = true
-    void this.run(options.accountId, this.generation)
+    this.queue.start()
   }
 
   public stop(): void {
@@ -143,80 +149,17 @@ export class FolderPrewarmer {
   }
 
   public isActive(): boolean {
-    return this.isRunning
+    return this.queue.isRunning
   }
 
   private reset(): void {
-    this.generation += 1
-    this.cancelled = true
-    this.isRunning = false
+    this.queue.stop()
     this.currentAccountId = null
     this.options = null
-    this.queue = []
-    this.queuedPaths.clear()
-    this.attempts.clear()
   }
 
   private enqueue(folders: EmailFolder[]): void {
-    for (const folder of sortFoldersForPrewarm(folders)) {
-      if (this.queuedPaths.has(folder.path)) continue
-      this.queuedPaths.add(folder.path)
-      this.queue.push(folder)
-    }
-    this.queue = sortFoldersForPrewarm(this.queue)
-  }
-
-  private async run(accountId: string, generation: number): Promise<void> {
-    while (!this.cancelled && this.currentAccountId === accountId && this.generation === generation) {
-      const folder = this.queue.shift()
-      if (!folder) break
-      const options = this.options
-      if (!options) break
-
-      let handled = false
-      try {
-        if (options.isCached(folder.path, accountId)) {
-          handled = true
-        } else {
-          const res = await options.fetchEmails(folder.path, accountId)
-          if (this.cancelled || this.currentAccountId !== accountId || this.generation !== generation) break
-          if (res && res.ok && Array.isArray(res.messages)) {
-            options.onFolderLoaded(folder.path, accountId, res.messages)
-            handled = true
-          }
-        }
-      } catch {
-        handled = false
-      }
-
-      if (handled) {
-        this.queuedPaths.delete(folder.path)
-        this.attempts.delete(folder.path)
-      } else if (!this.cancelled && this.currentAccountId === accountId && this.generation === generation) {
-        this.retry(folder)
-      }
-
-      if (this.cancelled || this.currentAccountId !== accountId || this.generation !== generation) break
-      const throttle = typeof options.throttleMs === 'number' ? options.throttleMs : PREWARM_THROTTLE_MS
-      if (throttle > 0) await delay(throttle)
-    }
-
-    if (this.currentAccountId === accountId && this.generation === generation) {
-      this.isRunning = false
-    }
-  }
-
-  private retry(folder: EmailFolder): void {
-    const attempts = (this.attempts.get(folder.path) || 0) + 1
-    const options = this.options
-    const maxAttempts =
-      options && typeof options.maxAttempts === 'number' ? options.maxAttempts : PREWARM_MAX_ATTEMPTS
-    if (attempts < maxAttempts) {
-      this.attempts.set(folder.path, attempts)
-      this.queue.push(folder)
-      return
-    }
-    this.attempts.delete(folder.path)
-    this.queuedPaths.delete(folder.path)
+    this.queue.enqueue(sortFoldersForPrewarm(folders))
+    this.queue.sortPending((a, b) => getFolderPriorityWeight(a) - getFolderPriorityWeight(b))
   }
 }

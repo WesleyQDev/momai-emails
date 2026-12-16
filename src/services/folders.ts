@@ -9,6 +9,28 @@ export function normalizeFolderPath(value?: string | null): string {
   return (value || '').toLowerCase().replace(/^\[gmail\]\/?/i, '').trim()
 }
 
+/**
+ * Whether a folder is the Gmail-style "All Mail" aggregate, which must stay
+ * hidden from the sidebar and skipped by background pre-warming.
+ */
+export function isAllMailFolder(
+  folder?: { name?: string | null; path?: string | null; role?: string | null } | null
+): boolean {
+  if (!folder) return false
+  if (folder.role === 'all') return true
+  const lower = normalizeFolderPath(folder.name)
+  const pathLower = normalizeFolderPath(folder.path)
+  return (
+    lower === 'all mail' ||
+    lower === 'todos os e-mails' ||
+    lower === 'todos os emails' ||
+    lower === 'all' ||
+    pathLower.includes('all mail') ||
+    pathLower.includes('todos os e-mails') ||
+    pathLower.includes('todos os emails')
+  )
+}
+
 export function isSpamFolder(folderPath?: string | null, role?: string | null): boolean {
   if ((role || '').toLowerCase() === 'junk') return true
   const normalized = normalizeFolderPath(folderPath)
