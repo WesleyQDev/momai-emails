@@ -66,7 +66,7 @@ describe('remote avatar safety (BE-14)', () => {
   })
 
   it('refuses a GitHub avatar URL pointing at an unexpected host', async () => {
-    const mockFetch = vi.fn(async (url: string) => {
+    const mockFetch = vi.fn(async (url: string): Promise<any> => {
       if (url.includes('gravatar') || url.includes('libravatar')) {
         return { ok: false, status: 404, headers: { get: () => 'text/plain' } }
       }

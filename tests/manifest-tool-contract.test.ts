@@ -5,6 +5,9 @@ const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta
 const automationDoc = readFileSync(new URL('../AUTOMATION.md', import.meta.url), 'utf8')
 const skillDoc = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8')
 const tools = new Map<string, any>((manifest.tools ?? []).map((tool: any) => [tool.name, tool]))
+const publicTools = new Map<string, any>(
+  (manifest.tools ?? []).filter((tool: any) => !tool.uiOnly).map((tool: any) => [tool.name, tool])
+)
 
 describe('manifest/runtime tool contract alignment (BE-17, MD-04/05/06/09)', () => {
   it('declares identifier tools with messageId/id/uid aliases without required blocking aliases', () => {
@@ -90,7 +93,7 @@ describe('manifest/runtime tool contract alignment (BE-17, MD-04/05/06/09)', () 
   it('localizes tools and eventTypes in all 6 locales with structural parity (MD-11)', () => {
     const locales = manifest.locales ?? {}
     expect(Object.keys(locales).sort()).toEqual(['de', 'en-US', 'es', 'fr', 'it', 'pt-BR'])
-    const toolNames = (manifest.tools ?? []).map((tool: any) => tool.name).sort()
+    const toolNames = Array.from(publicTools.keys()).sort()
     const eventNames = Object.keys(manifest.eventTypes ?? {}).sort()
     for (const [locale, copy] of Object.entries<any>(locales)) {
       expect(Object.keys(copy.tools ?? {}).sort(), `${locale}.tools`).toEqual(toolNames)
@@ -122,7 +125,7 @@ describe('manifest/runtime tool contract alignment (BE-17, MD-04/05/06/09)', () 
   })
 
   it('documents every public tool and event field in AUTOMATION.md and SKILL.md (MD-08)', () => {
-    for (const toolName of tools.keys()) {
+    for (const toolName of publicTools.keys()) {
       expect(automationDoc, `AUTOMATION.md ${toolName}`).toContain(`momai-emails.${toolName}`)
       expect(skillDoc, `SKILL.md ${toolName}`).toContain(toolName)
     }
