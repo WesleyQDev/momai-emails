@@ -42,7 +42,10 @@ export function useUnreadEmailsWidget(
       inFlight = true
       if (showLoading) setState((prev) => ({ ...prev, loading: true, error: '' }))
       try {
-        const result = await fetchUnreadWidgetEmails(accountId, folder, limit)
+        const result = await fetchUnreadWidgetEmails(accountId, folder, limit, {
+          sender: t('notifications.unknownSender'),
+          subject: t('notifications.noSubject')
+        })
         if (!cancelled) setState({ loading: false, error: '', rows: result.rows, total: result.total })
       } catch (err) {
         if (!cancelled) {

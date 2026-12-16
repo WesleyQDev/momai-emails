@@ -11,7 +11,7 @@ import {
   Cog6ToothIcon
 } from '@heroicons/react/24/outline'
 import { GmailIcon, OutlookIcon, YahooIcon, YahooMailWordmark, CustomMailIcon } from './ProviderIcons'
-import { detectProviderFromEmail, PROVIDERS, ProviderId } from '../services/providers'
+import { detectProviderFromEmail, getLocalizedProviders, type ProviderId } from '../services/providers'
 import type { PublicEmailAccount } from '../services/types'
 import { useExtensionLocale } from '../services/i18n'
 import {
@@ -51,7 +51,7 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
   // window.confirm(): the native dialog breaks window focus on Windows,
   // leaving every input/click unresponsive until the window is refocused.
   const [pendingRemoval, setPendingRemoval] = useState<{ id: string; email: string; active: boolean } | null>(null)
-  const { t } = useExtensionLocale()
+  const { locale, t } = useExtensionLocale()
   const dropdownRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -60,7 +60,8 @@ export const EmailsHeader: React.FC<EmailsHeaderProps> = ({
     ? (activeAccount.provider as ProviderId) || detectProviderFromEmail(activeAccount.email)
     : 'custom'
 
-  const providerConfig = PROVIDERS[providerId] || PROVIDERS.custom
+  const localizedProviders = getLocalizedProviders(locale)
+  const providerConfig = localizedProviders[providerId] ?? localizedProviders.custom
 
   // Avatars map: stores downscaled custom or original account avatar per account id
   const [avatarMap, setAvatarMap] = useState<Record<string, string>>(() => {
