@@ -22,7 +22,7 @@ export interface ShareAttachment {
   contentType?: string
   /** Data URL (or base64 payload) accepted by the backend/runtime `send_email` tool. */
   content?: string
-  /** Local path alias also accepted by the backend/runtime `send_email` tool. */
+  /** Local path alias; the backend only accepts paths inside the extension attachment cache. */
   path?: string
 }
 

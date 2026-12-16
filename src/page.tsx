@@ -932,7 +932,6 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
       const res = await emailApi.openAttachment({
         messageId: msg.id || msg.uid,
         filename: attachment.filename,
-        part: attachment.part,
         folder: msg.folder || activeFolder,
         accountId: activeAccountId || undefined
       })
@@ -952,7 +951,6 @@ export const EmailsPage: React.FC<{ isActive?: boolean }> = ({ isActive: propIsA
       const res = await emailApi.saveAttachment({
         messageId: msg.id || msg.uid,
         filename: attachment.filename,
-        part: attachment.part,
         folder: msg.folder || activeFolder,
         accountId: activeAccountId || undefined
       })

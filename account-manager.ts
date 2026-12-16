@@ -1161,8 +1161,9 @@ class AccountManager {
     password: string
     provider?: string
     rememberPassword?: boolean
-    imap?: { host: string; port: number; secure: boolean; user?: string }
-    smtp?: { host: string; port: number; secure: boolean; requireTLS?: boolean; user?: string }
+    allowPrivateHost?: boolean
+    imap?: { host?: string; port?: number; secure?: boolean; user?: string }
+    smtp?: { host?: string; port?: number; secure?: boolean; requireTLS?: boolean; user?: string }
   }): Promise<{ ok: boolean; account?: any; error?: string; persisted?: boolean; warning?: string }> {
     // Wait for the persisted account list before mutating/overwriting it.
     const loaded = await this.ensureAccountsLoaded()
@@ -1174,32 +1175,70 @@ class AccountManager {
       }
     }
 
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { ok: false, error: 'Dados da conta inválidos.', persisted: false }
+    }
+    if (typeof data.email !== 'string' || !data.email.trim() || !data.email.includes('@')) {
+      return { ok: false, error: 'Informe um endereço de e-mail válido.', persisted: false }
+    }
+    if (typeof data.password !== 'string' || !data.password.replace(/\s+/g, '')) {
+      return { ok: false, error: 'Informe a senha ou senha de aplicativo da conta.', persisted: false }
+    }
+    if (data.provider !== undefined && typeof data.provider !== 'string') {
+      return { ok: false, error: 'Provedor inválido.', persisted: false }
+    }
+    const validateOverride = (value: any, label: string): string | null => {
+      if (value === undefined || value === null) return null
+      if (typeof value !== 'object' || Array.isArray(value)) return `Configuração ${label} inválida.`
+      if (value.host !== undefined && typeof value.host !== 'string') return `Host ${label} deve ser texto.`
+      if (value.port !== undefined && (typeof value.port !== 'number' || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535)) {
+        return `Porta ${label} inválida: use um número inteiro entre 1 e 65535.`
+      }
+      if (value.secure !== undefined && typeof value.secure !== 'boolean') return `Campo secure ${label} deve ser booleano.`
+      if (value.requireTLS !== undefined && typeof value.requireTLS !== 'boolean') return `Campo requireTLS ${label} deve ser booleano.`
+      if (value.user !== undefined && typeof value.user !== 'string') return `Usuário ${label} deve ser texto.`
+      return null
+    }
+    const imapShapeError = validateOverride(data.imap, 'IMAP')
+    if (imapShapeError) return { ok: false, error: imapShapeError, persisted: false }
+    const smtpShapeError = validateOverride(data.smtp, 'SMTP')
+    if (smtpShapeError) return { ok: false, error: smtpShapeError, persisted: false }
+
     const email = data.email.trim()
     const password = data.password.replace(/\s+/g, '') // remove spaces from 16-digit app passwords
     const detected = detectProviderFromEmail(email)
-    const providerId = (data.provider || detected) as string
+    const providerId = (data.provider && data.provider.trim() ? data.provider.trim() : detected) as string
     const preset = (PROVIDERS as any)[providerId] || PROVIDERS.custom
+    const allowPrivateHost = data.allowPrivateHost === true
 
     const id = data.id || `acc_${Buffer.from(email.toLowerCase()).toString('hex').slice(0, 16)}`
+    const imapConfig = {
+      host: String(data.imap?.host ?? preset.imap.host ?? '').trim(),
+      port: data.imap?.port ?? preset.imap.port,
+      secure: data.imap?.secure ?? preset.imap.secure,
+      user: data.imap?.user || email
+    }
+    const smtpConfig = {
+      host: String(data.smtp?.host ?? preset.smtp.host ?? '').trim(),
+      port: data.smtp?.port ?? preset.smtp.port,
+      secure: data.smtp?.secure ?? preset.smtp.secure,
+      requireTLS: data.smtp?.requireTLS ?? preset.smtp.requireTLS,
+      user: data.smtp?.user || email
+    }
+    const imapConfigError = emailClient.validateMailServerConfig('IMAP', imapConfig, { allowPrivateHost })
+    if (imapConfigError) return { ok: false, error: imapConfigError, persisted: false }
+    const smtpConfigError = emailClient.validateMailServerConfig('SMTP', smtpConfig, { allowPrivateHost })
+    if (smtpConfigError) return { ok: false, error: smtpConfigError, persisted: false }
+
     const accountConfig: any = {
       id,
       name: data.name || email.split('@')[0],
       email,
       provider: providerId,
       password,
-      imap: {
-        host: data.imap?.host || preset.imap.host,
-        port: data.imap?.port || preset.imap.port,
-        secure: data.imap?.secure ?? preset.imap.secure,
-        user: data.imap?.user || email
-      },
-      smtp: {
-        host: data.smtp?.host || preset.smtp.host,
-        port: data.smtp?.port || preset.smtp.port,
-        secure: data.smtp?.secure ?? preset.smtp.secure,
-        requireTLS: data.smtp?.requireTLS ?? preset.smtp.requireTLS,
-        user: data.smtp?.user || email
-      },
+      allowPrivateHost,
+      imap: imapConfig,
+      smtp: smtpConfig,
       createdAt: Date.now(),
       updatedAt: Date.now(),
       active: this.accounts.size === 0 || id === this.activeAccountId,

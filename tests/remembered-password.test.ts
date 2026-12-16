@@ -68,7 +68,12 @@ describe('AccountManager remembered passwords', () => {
 
   it('never remembers a password when the option is not sent', async () => {
     const manager = new AccountManager(tmpDir, { storage: memoryStorage() })
-    await manager.addOrUpdateAccount({ email: 'plain@example.com', password: 'secret123' })
+    await manager.addOrUpdateAccount({
+      email: 'plain@example.com',
+      password: 'secret123',
+      imap: { host: 'imap.example.com', port: 993, secure: true },
+      smtp: { host: 'smtp.example.com', port: 465, secure: true }
+    })
     expect(manager.getRememberedPassword('plain@example.com')).toBeNull()
   })
 

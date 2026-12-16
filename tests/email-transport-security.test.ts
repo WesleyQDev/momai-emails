@@ -37,7 +37,15 @@ describe('transport security options', () => {
     expect(smtp.secure).toBe(false)
   })
 
-  it('does not invent STARTTLS when the account did not opt in', () => {
+  it('requires STARTTLS by default on non-secure SMTP ports (BE-13)', () => {
+    const smtp = buildSmtpTransportOptions(
+      makeAccount({ smtp: { host: 'smtp.example.com', port: 587, secure: false } })
+    )
+    expect(smtp.requireTLS).toBe(true)
+    expect(smtp.secure).toBe(false)
+  })
+
+  it('keeps an explicit requireTLS:false opt-out for legacy servers', () => {
     const smtp = buildSmtpTransportOptions(
       makeAccount({ smtp: { host: 'smtp.example.com', port: 2525, secure: false, requireTLS: false } })
     )

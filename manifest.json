@@ -114,17 +114,65 @@
             },
             "messageId": {
               "label": "Message ID"
+            },
+            "to": {
+              "label": "Recipient"
+            },
+            "uid": {
+              "label": "Message UID"
+            },
+            "category": {
+              "label": "Category"
+            },
+            "email": {
+              "label": "Email Object"
             }
           }
         },
         "email_matching_filter": {
-          "label": "Email Matching Filter"
+          "label": "Email Matching Filter",
+          "fields": {
+            "from": {
+              "label": "Sender Filter"
+            },
+            "subject": {
+              "label": "Subject Keyword"
+            },
+            "containsKeyword": {
+              "label": "Content Keyword (preview snippet)"
+            },
+            "messageId": {
+              "label": "Message ID"
+            }
+          }
         },
         "email_sent": {
-          "label": "Email Sent"
+          "label": "Email Sent",
+          "fields": {
+            "accountId": {
+              "label": "Sending Account"
+            },
+            "to": {
+              "label": "Recipient"
+            },
+            "subject": {
+              "label": "Subject"
+            },
+            "messageId": {
+              "label": "Sent Message ID"
+            }
+          }
         },
         "account_status_changed": {
-          "label": "Account Status Changed"
+          "label": "Account Status Changed",
+          "fields": {
+            "accountId": {
+              "label": "Account"
+            },
+            "status": {
+              "label": "Status"
+            }
+          }
         }
       },
       "tools": {
@@ -435,6 +483,26 @@
         "messageId": {
           "label": "ID da Mensagem",
           "type": "string"
+        },
+        "to": {
+          "label": "Destinatário",
+          "type": "string",
+          "description": "Destinatários da mensagem recebida"
+        },
+        "uid": {
+          "label": "UID da Mensagem",
+          "type": "number",
+          "description": "UID IMAP da mensagem"
+        },
+        "category": {
+          "label": "Categoria",
+          "type": "string",
+          "description": "Categoria classificada (primary, promotions, social, updates)"
+        },
+        "email": {
+          "label": "Objeto do E-mail",
+          "type": "object",
+          "description": "Metadados completos da mensagem"
         }
       }
     },
@@ -451,8 +519,9 @@
           "type": "string"
         },
         "containsKeyword": {
-          "label": "Palavra-chave no Corpo",
-          "type": "string"
+          "label": "Palavra-chave no Conteúdo",
+          "type": "string",
+          "description": "Prévia (snippet) do conteúdo usada na correspondência; não é o corpo completo"
         },
         "messageId": {
           "label": "ID da Mensagem",
@@ -461,10 +530,45 @@
       }
     },
     "email_sent": {
-      "label": "E-mail Enviado"
+      "label": "E-mail Enviado",
+      "fields": {
+        "accountId": {
+          "label": "Conta Remetente",
+          "type": "string",
+          "x-options-source": {
+            "tool": "list_accounts"
+          }
+        },
+        "to": {
+          "label": "Destinatário",
+          "type": "string"
+        },
+        "subject": {
+          "label": "Assunto",
+          "type": "string"
+        },
+        "messageId": {
+          "label": "ID da Mensagem Enviada",
+          "type": "string"
+        }
+      }
     },
     "account_status_changed": {
-      "label": "Status da Conta Alterado"
+      "label": "Status da Conta Alterado",
+      "fields": {
+        "accountId": {
+          "label": "Conta",
+          "type": "string",
+          "x-options-source": {
+            "tool": "list_accounts"
+          }
+        },
+        "status": {
+          "label": "Status",
+          "type": "string",
+          "description": "connected ou disconnected"
+        }
+      }
     }
   },
   "tools": [
@@ -531,13 +635,10 @@
       "description": "Obtém os detalhes e conteúdo de texto/HTML completo de um e-mail pelo seu UID/ID de mensagem.",
       "parameters": {
         "type": "object",
-        "required": [
-          "messageId"
-        ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID ou UID da mensagem"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "accountId": {
             "type": "string",
@@ -568,21 +669,14 @@
       "description": "Baixa e abre um documento anexado ao e-mail (PDF, Word, Excel, etc.) utilizando a ferramenta/aplicativo padrão do computador.",
       "parameters": {
         "type": "object",
-        "required": [
-          "messageId"
-        ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID ou UID da mensagem"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "filename": {
             "type": "string",
             "description": "Nome do arquivo anexo a abrir"
-          },
-          "part": {
-            "type": "string",
-            "description": "Número da parte MIME do anexo (opcional)"
           },
           "accountId": {
             "type": "string",
@@ -609,21 +703,14 @@
       "description": "Exibe o diálogo nativo para o usuário escolher a pasta e salvar o anexo do e-mail no computador.",
       "parameters": {
         "type": "object",
-        "required": [
-          "messageId"
-        ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID ou UID da mensagem"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "filename": {
             "type": "string",
             "description": "Nome do arquivo anexo a salvar"
-          },
-          "part": {
-            "type": "string",
-            "description": "Número da parte MIME do anexo (opcional)"
           },
           "accountId": {
             "type": "string",
@@ -650,13 +737,10 @@
       "description": "Gera ou obtém a miniatura/prévia em imagem de um documento anexo (ex: primeira página de PDF).",
       "parameters": {
         "type": "object",
-        "required": [
-          "messageId"
-        ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID ou UID da mensagem"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "filename": {
             "type": "string",
@@ -762,16 +846,40 @@
           },
           "attachments": {
             "type": "array",
-            "description": "Anexos: cada item e um objeto { filename, contentType, content | base64Data | path | cid }",
+            "description": "Anexos: cada item é { filename, contentType, content | base64Data | path | localPath, cid | contentId }. Prefira content/base64Data; path/localPath só é aceito dentro do cache de anexos da extensão.",
             "items": {
               "type": "object",
               "properties": {
-                "filename": { "type": "string" },
-                "contentType": { "type": "string" },
-                "content": { "type": "string" },
-                "base64Data": { "type": "string" },
-                "path": { "type": "string" },
-                "cid": { "type": "string" }
+                "filename": {
+                  "type": "string"
+                },
+                "contentType": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "Conteúdo em texto/base64 ou data URL (preferido)"
+                },
+                "base64Data": {
+                  "type": "string",
+                  "description": "Conteúdo base64 ou data URL (alias de content)"
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Caminho de arquivo previamente baixado; permitido somente dentro do cache de anexos da extensão"
+                },
+                "localPath": {
+                  "type": "string",
+                  "description": "Alias de path; também restrito ao cache de anexos da extensão"
+                },
+                "cid": {
+                  "type": "string",
+                  "description": "Content-ID para imagens inline"
+                },
+                "contentId": {
+                  "type": "string",
+                  "description": "Alias de cid"
+                }
               }
             }
           }
@@ -823,16 +931,40 @@
           },
           "attachments": {
             "type": "array",
-            "description": "Anexos: cada item e um objeto { filename, contentType, content | base64Data | path | cid }",
+            "description": "Anexos: cada item é { filename, contentType, content | base64Data | path | localPath, cid | contentId }. Prefira content/base64Data; path/localPath só é aceito dentro do cache de anexos da extensão.",
             "items": {
               "type": "object",
               "properties": {
-                "filename": { "type": "string" },
-                "contentType": { "type": "string" },
-                "content": { "type": "string" },
-                "base64Data": { "type": "string" },
-                "path": { "type": "string" },
-                "cid": { "type": "string" }
+                "filename": {
+                  "type": "string"
+                },
+                "contentType": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "Conteúdo em texto/base64 ou data URL (preferido)"
+                },
+                "base64Data": {
+                  "type": "string",
+                  "description": "Conteúdo base64 ou data URL (alias de content)"
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Caminho de arquivo previamente baixado; permitido somente dentro do cache de anexos da extensão"
+                },
+                "localPath": {
+                  "type": "string",
+                  "description": "Alias de path; também restrito ao cache de anexos da extensão"
+                },
+                "cid": {
+                  "type": "string",
+                  "description": "Content-ID para imagens inline"
+                },
+                "contentId": {
+                  "type": "string",
+                  "description": "Alias de cid"
+                }
               }
             }
           },
@@ -858,13 +990,12 @@
       "parameters": {
         "type": "object",
         "required": [
-          "messageId",
           "body"
         ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID da mensagem que está sendo respondida"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "body": {
             "type": "string",
@@ -885,6 +1016,14 @@
           "folder": {
             "type": "string",
             "description": "Pasta da mensagem original (padrao INBOX)"
+          },
+          "id": {
+            "type": "string",
+            "description": "Alias de messageId (ID da mensagem)"
+          },
+          "uid": {
+            "type": "number",
+            "description": "Alias de messageId (UID IMAP numérico)"
           }
         }
       }
@@ -896,13 +1035,12 @@
       "parameters": {
         "type": "object",
         "required": [
-          "messageId",
           "to"
         ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID da mensagem original"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "to": {
             "type": "string",
@@ -919,6 +1057,14 @@
           "folder": {
             "type": "string",
             "description": "Pasta da mensagem original (padrao INBOX)"
+          },
+          "id": {
+            "type": "string",
+            "description": "Alias de messageId (ID da mensagem)"
+          },
+          "uid": {
+            "type": "number",
+            "description": "Alias de messageId (UID IMAP numérico)"
           }
         }
       }
@@ -929,13 +1075,10 @@
       "description": "Define a flag de lido (\\Seen) em um e-mail no servidor IMAP.",
       "parameters": {
         "type": "object",
-        "required": [
-          "messageId"
-        ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID ou UID da mensagem"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "folder": {
             "type": "string",
@@ -948,6 +1091,10 @@
           "uid": {
             "type": "number",
             "description": "Alias de messageId (UID IMAP)"
+          },
+          "id": {
+            "type": "string",
+            "description": "Alias de messageId (ID da mensagem)"
           }
         }
       }
@@ -958,13 +1105,10 @@
       "description": "Remove a flag de lido de um e-mail no servidor IMAP.",
       "parameters": {
         "type": "object",
-        "required": [
-          "messageId"
-        ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID ou UID da mensagem"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "folder": {
             "type": "string",
@@ -977,6 +1121,10 @@
           "uid": {
             "type": "number",
             "description": "Alias de messageId (UID IMAP)"
+          },
+          "id": {
+            "type": "string",
+            "description": "Alias de messageId (ID da mensagem)"
           }
         }
       }
@@ -987,13 +1135,10 @@
       "description": "Move o e-mail para a lixeira ou aplica flag de exclusão no servidor IMAP.",
       "parameters": {
         "type": "object",
-        "required": [
-          "messageId"
-        ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID ou UID da mensagem"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "folder": {
             "type": "string",
@@ -1006,6 +1151,10 @@
           "uid": {
             "type": "number",
             "description": "Alias de messageId (UID IMAP)"
+          },
+          "id": {
+            "type": "string",
+            "description": "Alias de messageId (ID da mensagem)"
           }
         }
       }
@@ -1017,13 +1166,12 @@
       "parameters": {
         "type": "object",
         "required": [
-          "messageId",
           "toFolder"
         ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID ou UID da mensagem"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "fromFolder": {
             "type": "string",
@@ -1040,6 +1188,10 @@
           "uid": {
             "type": "number",
             "description": "Alias de messageId (UID IMAP)"
+          },
+          "id": {
+            "type": "string",
+            "description": "Alias de messageId (ID da mensagem)"
           }
         }
       }
@@ -1047,18 +1199,17 @@
     {
       "name": "add_account",
       "label": "Adicionar conta",
-      "description": "Cadastra uma nova conta SMTP/IMAP.",
+      "description": "Cadastra uma nova conta SMTP/IMAP ou atualiza uma conta existente quando id é informado.",
       "parameters": {
         "type": "object",
         "required": [
-          "provider",
           "email",
           "password"
         ],
         "properties": {
           "provider": {
             "type": "string",
-            "description": "Provedor (ex: gmail, outlook, custom)"
+            "description": "Provedor (gmail, outlook, hotmail, yahoo, custom). Opcional: detectado pelo domínio do e-mail."
           },
           "email": {
             "type": "string",
@@ -1082,11 +1233,57 @@
           },
           "imap": {
             "type": "object",
-            "description": "Configuracao IMAP customizada { host, port, secure, user }"
+            "properties": {
+              "host": {
+                "type": "string",
+                "description": "Servidor (hostname ou IP)"
+              },
+              "port": {
+                "type": "number",
+                "description": "Porta inteira entre 1 e 65535",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "secure": {
+                "type": "boolean",
+                "description": "true para TLS implícito; false para STARTTLS"
+              },
+              "user": {
+                "type": "string",
+                "description": "Usuário de autenticação (padrão: e-mail da conta)"
+              }
+            }
           },
           "smtp": {
             "type": "object",
-            "description": "Configuracao SMTP customizada { host, port, secure, requireTLS, user }"
+            "properties": {
+              "host": {
+                "type": "string",
+                "description": "Servidor (hostname ou IP)"
+              },
+              "port": {
+                "type": "number",
+                "description": "Porta inteira entre 1 e 65535",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "secure": {
+                "type": "boolean",
+                "description": "true para TLS implícito; false para STARTTLS"
+              },
+              "user": {
+                "type": "string",
+                "description": "Usuário de autenticação (padrão: e-mail da conta)"
+              },
+              "requireTLS": {
+                "type": "boolean",
+                "description": "Exige STARTTLS quando secure=false (padrão: true; false é opt-out explícito legado)"
+              }
+            }
+          },
+          "allowPrivateHost": {
+            "type": "boolean",
+            "description": "Opt-in explícito para servidores loopback/privados/link-local (padrão: false)"
           }
         }
       }
@@ -1136,7 +1333,7 @@
     {
       "name": "test_account",
       "label": "Testar conta",
-      "description": "Testa a conexão SMTP/IMAP de uma conta.",
+      "description": "Testa a conexão SMTP/IMAP de uma conta usando os presets do provedor quando imap/smtp não são informados por completo.",
       "parameters": {
         "type": "object",
         "required": [
@@ -1154,11 +1351,61 @@
           },
           "imap": {
             "type": "object",
-            "description": "Configuracao IMAP a testar { host, port, secure, user }"
+            "properties": {
+              "host": {
+                "type": "string",
+                "description": "Servidor (hostname ou IP)"
+              },
+              "port": {
+                "type": "number",
+                "description": "Porta inteira entre 1 e 65535",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "secure": {
+                "type": "boolean",
+                "description": "true para TLS implícito; false para STARTTLS"
+              },
+              "user": {
+                "type": "string",
+                "description": "Usuário de autenticação (padrão: e-mail da conta)"
+              }
+            }
           },
           "smtp": {
             "type": "object",
-            "description": "Configuracao SMTP a testar { host, port, secure, requireTLS, user }"
+            "properties": {
+              "host": {
+                "type": "string",
+                "description": "Servidor (hostname ou IP)"
+              },
+              "port": {
+                "type": "number",
+                "description": "Porta inteira entre 1 e 65535",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "secure": {
+                "type": "boolean",
+                "description": "true para TLS implícito; false para STARTTLS"
+              },
+              "user": {
+                "type": "string",
+                "description": "Usuário de autenticação (padrão: e-mail da conta)"
+              },
+              "requireTLS": {
+                "type": "boolean",
+                "description": "Exige STARTTLS quando secure=false (padrão: true; false é opt-out explícito legado)"
+              }
+            }
+          },
+          "provider": {
+            "type": "string",
+            "description": "Provedor (gmail, outlook, hotmail, yahoo, custom). Opcional: detectado pelo domínio do e-mail."
+          },
+          "allowPrivateHost": {
+            "type": "boolean",
+            "description": "Opt-in explícito para servidores loopback/privados/link-local (padrão: false)"
           }
         }
       }
@@ -1184,13 +1431,12 @@
       "parameters": {
         "type": "object",
         "required": [
-          "messageId",
           "starred"
         ],
         "properties": {
           "messageId": {
             "type": "string",
-            "description": "ID ou UID da mensagem"
+            "description": "UID numérico ou header Message-ID da mensagem (aceita aliases id/uid)"
           },
           "accountId": {
             "type": "string",
@@ -1207,6 +1453,10 @@
           "folder": {
             "type": "string",
             "description": "Pasta da mensagem"
+          },
+          "id": {
+            "type": "string",
+            "description": "Alias de messageId (ID da mensagem)"
           }
         }
       }

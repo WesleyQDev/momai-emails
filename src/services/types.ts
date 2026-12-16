@@ -14,7 +14,6 @@ export interface EmailAttachment {
   contentType: string
   size: number
   contentId?: string
-  part?: string
   localPath?: string
   previewDataUrl?: string
   base64Data?: string

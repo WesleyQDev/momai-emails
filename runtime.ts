@@ -5,6 +5,11 @@
 const path = require('node:path')
 const fs = require('node:fs')
 
+// Vitest loads the dispatcher directly to test validation/command rules. Skip
+// heartbeat, boot initialization and process listeners in that environment so
+// importing runtime.ts stays side-effect free.
+const IS_TEST_ENV = process.env.VITEST !== undefined
+
 // ---------- Locale helpers (inline, no external deps) ----------
 const _WORKER_LOCALE = (() => {
   const raw = (process.env.MOMAI_LOCALE || '').trim().toLowerCase()
@@ -120,12 +125,14 @@ function safeSend(msg: any) {
 // call, but exiting here would silently stop background notifications until
 // then. If the host health-check is guaranteed to restart crashes, this can be
 // changed to process.exit(1).
-process.on('uncaughtException', (err) => {
-  console.error('[runtime:momai-emails] Uncaught exception:', err?.stack || err)
-})
-process.on('unhandledRejection', (reason) => {
-  console.error('[runtime:momai-emails] Unhandled rejection:', reason)
-})
+if (!IS_TEST_ENV) {
+  process.on('uncaughtException', (err) => {
+    console.error('[runtime:momai-emails] Uncaught exception:', err?.stack || err)
+  })
+  process.on('unhandledRejection', (reason) => {
+    console.error('[runtime:momai-emails] Unhandled rejection:', reason)
+  })
+}
 
 // Tool argument bounds: schema limits are re-checked here so a malformed or
 // hostile call can never request an unbounded amount of mail.
@@ -143,6 +150,7 @@ function clampToolOffset(value: any): number {
 
 const { AccountManager } = require('./account-manager.ts')
 const { classifyEmailCategory, shouldNotifyForCategory } = require('./email-categories.ts')
+const { PROVIDERS, detectProviderFromEmail } = require('./providers-data.ts')
 const {
   testAccountConnection,
   listMailboxes,
@@ -161,6 +169,7 @@ const {
   generatePdfThumbnail,
   generateDocumentThumbnail,
   isRetryableFolderReadError,
+  validateMailServerConfig,
   setDiagnosticSink,
   logDiagnostic
 } = require('./email-client.ts')
@@ -280,18 +289,20 @@ accountManager.setOnNewEmail(async ({ accountId, email, totalUnread }: any) => {
   }
 })
 
-// Periodic heartbeat to NodeCore health monitor (every 30s) to prevent worker timeout/SIGTERM
-setInterval(() => {
-  safeSend({ type: 'heartbeat', timestamp: Date.now() })
-}, 30000)
+if (!IS_TEST_ENV) {
+  // Periodic heartbeat to NodeCore health monitor (every 30s) to prevent worker timeout/SIGTERM
+  setInterval(() => {
+    safeSend({ type: 'heartbeat', timestamp: Date.now() })
+  }, 30000)
 
-// Immediately emit ready to host-manager so the persistent worker is marked active without delay
-safeSend({ type: 'ready' })
+  // Immediately emit ready to host-manager so the persistent worker is marked active without delay
+  safeSend({ type: 'ready' })
 
-// Initialize manager on startup in background
-accountManager.initialize().catch((err: any) => {
-  console.error('[runtime:momai-emails] Init failed:', err)
-})
+  // Initialize manager on startup in background
+  accountManager.initialize().catch((err: any) => {
+    console.error('[runtime:momai-emails] Init failed:', err)
+  })
+}
 
 /**
  * Folder listings are read-only and can be requested concurrently by the UI,
@@ -338,18 +349,435 @@ async function resolveAccountForTool(accountId?: string): Promise<any | null> {
   return account
 }
 
+// Internal / UI-only handlers that must never be reached from a nested
+// `command` dispatch or from assistant-originated calls. A dedicated host IPC
+// origin flag is still pending coordination; context.threadId/assistantId from
+// the host worker payload is used as the available assistant-origin signal.
+const RUNTIME_SENSITIVE_TOOLS = new Set([
+  'command',
+  'get_remembered_password',
+  'forget_remembered_password',
+  'get_notification_prefs',
+  'set_notification_prefs',
+  'get_avatar',
+  'set_avatar',
+  'remove_avatar',
+  'sync'
+])
+
+// Public non-credential tools allowed through `command` recursion.
+const COMMAND_ALLOWED_TOOLS = new Set([
+  'list_accounts',
+  'list_folders',
+  'list_emails',
+  'read_email',
+  'open_attachment',
+  'save_attachment',
+  'get_attachment_preview',
+  'search_emails',
+  'send_email',
+  'save_draft',
+  'reply_email',
+  'forward_email',
+  'mark_as_read',
+  'mark_as_unread',
+  'delete_email',
+  'move_email',
+  'toggle_starred'
+])
+
+function isPlainObject(value: any): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function validateStringField(
+  args: any,
+  field: string,
+  options: { required?: boolean; nonEmpty?: boolean } = {}
+): string | null {
+  const value = args[field]
+  if (value === undefined || value === null) {
+    return options.required ? `Parâmetro '${field}' é obrigatório.` : null
+  }
+  if (typeof value !== 'string') return `Parâmetro '${field}' deve ser texto.`
+  if (options.nonEmpty && !value.trim()) return `Parâmetro '${field}' não pode ser vazio.`
+  return null
+}
+
+function validateBooleanField(args: any, field: string, required = false): string | null {
+  const value = args[field]
+  if (value === undefined || value === null) {
+    return required ? `Parâmetro '${field}' é obrigatório.` : null
+  }
+  if (typeof value !== 'boolean') return `Parâmetro '${field}' deve ser booleano (true/false).`
+  return null
+}
+
+function validateNumberField(
+  args: any,
+  field: string,
+  options: { required?: boolean; min?: number; max?: number; integer?: boolean } = {}
+): string | null {
+  const value = args[field]
+  if (value === undefined || value === null) {
+    return options.required ? `Parâmetro '${field}' é obrigatório.` : null
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return `Parâmetro '${field}' deve ser numérico.`
+  }
+  if (options.integer && !Number.isInteger(value)) {
+    return `Parâmetro '${field}' deve ser um número inteiro.`
+  }
+  if (options.min !== undefined && value < options.min) {
+    return `Parâmetro '${field}' deve ser maior ou igual a ${options.min}.`
+  }
+  if (options.max !== undefined && value > options.max) {
+    return `Parâmetro '${field}' deve ser menor ou igual a ${options.max}.`
+  }
+  return null
+}
+
+function validateAccountRef(args: any, required = true): string | null {
+  let found = false
+  for (const field of ['accountId', 'id']) {
+    const value = args[field]
+    if (value === undefined || value === null) continue
+    if (typeof value !== 'string' || !value.trim()) {
+      return `Parâmetro '${field}' deve ser texto não vazio.`
+    }
+    found = true
+  }
+  if (required && !found) return "Informe 'accountId' (ou alias 'id')."
+  return null
+}
+
+function validateMessageIdentifier(args: any): string | null {
+  let found = false
+  for (const field of ['messageId', 'id']) {
+    const value = args[field]
+    if (value === undefined || value === null) continue
+    if (typeof value !== 'string' || !value.trim()) {
+      return `Parâmetro '${field}' deve ser texto não vazio.`
+    }
+    found = true
+  }
+  if (args.uid !== undefined && args.uid !== null) {
+    if (typeof args.uid !== 'number' || !Number.isInteger(args.uid) || args.uid < 1) {
+      return "Parâmetro 'uid' deve ser um inteiro positivo."
+    }
+    found = true
+  }
+  if (!found) return "Informe 'messageId' (ou alias 'id'/'uid')."
+  return null
+}
+
+function resolveMessageIdentifier(args: any): string | number {
+  for (const field of ['messageId', 'id', 'uid']) {
+    const value = args?.[field]
+    if (value === undefined || value === null) continue
+    if (typeof value === 'string' && !value.trim()) continue
+    return value
+  }
+  return ''
+}
+
+function validateAttachmentsField(args: any): string | null {
+  const attachments = args.attachments
+  if (attachments === undefined || attachments === null) return null
+  if (!Array.isArray(attachments)) return "Parâmetro 'attachments' deve ser uma lista."
+  for (let i = 0; i < attachments.length; i++) {
+    const item = attachments[i]
+    if (!isPlainObject(item)) return `Anexo ${i + 1} inválido.`
+    for (const field of ['filename', 'contentType', 'content', 'base64Data', 'path', 'localPath', 'cid', 'contentId']) {
+      if (item[field] !== undefined && item[field] !== null && typeof item[field] !== 'string') {
+        return `Anexo ${i + 1}: campo '${field}' deve ser texto.`
+      }
+    }
+  }
+  return null
+}
+
+function validateServerOverride(value: any, label: string): string | null {
+  if (value === undefined || value === null) return null
+  if (!isPlainObject(value)) return `Configuração ${label} deve ser um objeto.`
+  if (value.host !== undefined && typeof value.host !== 'string') return `Host ${label} deve ser texto.`
+  if (value.port !== undefined && (typeof value.port !== 'number' || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535)) {
+    return `Porta ${label} inválida: use um número inteiro entre 1 e 65535.`
+  }
+  if (value.secure !== undefined && typeof value.secure !== 'boolean') return `Campo secure ${label} deve ser booleano.`
+  if (value.requireTLS !== undefined && typeof value.requireTLS !== 'boolean') return `Campo requireTLS ${label} deve ser booleano.`
+  if (value.user !== undefined && typeof value.user !== 'string') return `Usuário ${label} deve ser texto.`
+  return null
+}
+
+/**
+ * Small per-tool argument validation layer (BE-16) returning a clear error
+ * message or null. Domain checks (hosts/ports/attachments) stay in the
+ * account/client layers and run after this pass.
+ */
+function validateToolArguments(toolName: string, args: any): string | null {
+  const check = (error: string | null): string | null => error
+  switch (toolName) {
+    case 'list_accounts':
+    case 'get_notification_prefs':
+    case 'sync':
+      return null
+    case 'command':
+      if (typeof (args.toolName ?? args.tool) !== 'string' || !String(args.toolName ?? args.tool).trim()) {
+        return "Parâmetro 'toolName' é obrigatório no comando."
+      }
+      return null
+    case 'add_account':
+      return check(
+        validateStringField(args, 'email', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'password', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'provider') ||
+          validateStringField(args, 'id') ||
+          validateStringField(args, 'name') ||
+          validateBooleanField(args, 'rememberPassword') ||
+          validateBooleanField(args, 'allowPrivateHost') ||
+          validateServerOverride(args.imap, 'IMAP') ||
+          validateServerOverride(args.smtp, 'SMTP')
+      )
+    case 'test_account':
+      return check(
+        validateStringField(args, 'email', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'password', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'provider') ||
+          validateBooleanField(args, 'allowPrivateHost') ||
+          validateServerOverride(args.imap, 'IMAP') ||
+          validateServerOverride(args.smtp, 'SMTP')
+      )
+    case 'remove_account':
+    case 'set_active_account':
+      return validateAccountRef(args, true)
+    case 'get_remembered_password':
+    case 'forget_remembered_password': {
+      const fieldError =
+        validateStringField(args, 'email', { nonEmpty: true }) ||
+        validateStringField(args, 'accountId', { nonEmpty: true })
+      if (fieldError) return fieldError
+      const hasRef =
+        (typeof args.email === 'string' && args.email.trim()) ||
+        (typeof args.accountId === 'string' && args.accountId.trim())
+      return hasRef ? null : "Informe 'email' ou 'accountId'."
+    }
+    case 'set_notification_prefs':
+      if (args.unreadWindowHours !== undefined && args.unreadWindowHours !== null && args.unreadWindowHours !== 24 && args.unreadWindowHours !== 48) {
+        return "Parâmetro 'unreadWindowHours' deve ser 24 ou 48."
+      }
+      return check(
+        validateBooleanField(args, 'primaryOnly') ||
+          validateBooleanField(args, 'notificationsEnabled') ||
+          validateBooleanField(args, 'notificationsAudioEnabled')
+      )
+    case 'list_folders':
+      return validateStringField(args, 'accountId')
+    case 'list_emails':
+      return check(
+        validateStringField(args, 'accountId') ||
+          validateStringField(args, 'folder') ||
+          validateStringField(args, 'category') ||
+          validateBooleanField(args, 'unreadOnly') ||
+          validateBooleanField(args, 'includeCategories') ||
+          validateNumberField(args, 'limit', { integer: true, min: 1 }) ||
+          validateNumberField(args, 'offset', { integer: true, min: 0 })
+      )
+    case 'read_email':
+      return check(
+        validateMessageIdentifier(args) ||
+          validateStringField(args, 'accountId') ||
+          validateStringField(args, 'folder') ||
+          validateBooleanField(args, 'markRead')
+      )
+    case 'open_attachment':
+    case 'save_attachment':
+    case 'get_attachment_preview':
+      return check(
+        validateMessageIdentifier(args) ||
+          validateStringField(args, 'accountId') ||
+          validateStringField(args, 'folder') ||
+          validateStringField(args, 'filename', { nonEmpty: true })
+      )
+    case 'search_emails':
+      return check(
+        validateStringField(args, 'query', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'accountId') ||
+          validateStringField(args, 'folder') ||
+          validateNumberField(args, 'limit', { integer: true, min: 1, max: 500 })
+      )
+    case 'send_email':
+      return check(
+        validateStringField(args, 'to', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'subject', { required: true }) ||
+          validateStringField(args, 'body', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'accountId') ||
+          validateStringField(args, 'cc') ||
+          validateStringField(args, 'bcc') ||
+          validateStringField(args, 'inReplyTo') ||
+          validateStringField(args, 'references') ||
+          validateBooleanField(args, 'isHtml') ||
+          validateAttachmentsField(args)
+      )
+    case 'save_draft':
+      return check(
+        validateStringField(args, 'to') ||
+          validateStringField(args, 'subject') ||
+          validateStringField(args, 'body') ||
+          validateStringField(args, 'accountId') ||
+          validateStringField(args, 'cc') ||
+          validateStringField(args, 'bcc') ||
+          validateStringField(args, 'inReplyTo') ||
+          validateStringField(args, 'references') ||
+          validateStringField(args, 'draftFolder') ||
+          validateStringField(args, 'replaceFolder') ||
+          validateBooleanField(args, 'isHtml') ||
+          validateNumberField(args, 'replaceUid', { integer: true, min: 1 }) ||
+          validateAttachmentsField(args)
+      )
+    case 'reply_email':
+      return check(
+        validateMessageIdentifier(args) ||
+          validateStringField(args, 'body', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'accountId') ||
+          validateStringField(args, 'folder') ||
+          validateBooleanField(args, 'isHtml') ||
+          validateBooleanField(args, 'replyAll')
+      )
+    case 'forward_email':
+      return check(
+        validateMessageIdentifier(args) ||
+          validateStringField(args, 'to', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'comment') ||
+          validateStringField(args, 'accountId') ||
+          validateStringField(args, 'folder')
+      )
+    case 'mark_as_read':
+    case 'mark_as_unread':
+    case 'delete_email':
+      return check(
+        validateMessageIdentifier(args) ||
+          validateStringField(args, 'accountId') ||
+          validateStringField(args, 'folder')
+      )
+    case 'move_email':
+      return check(
+        validateMessageIdentifier(args) ||
+          validateStringField(args, 'toFolder', { required: true, nonEmpty: true }) ||
+          validateStringField(args, 'fromFolder') ||
+          validateStringField(args, 'accountId')
+      )
+    case 'toggle_starred':
+      return check(
+        validateMessageIdentifier(args) ||
+          validateBooleanField(args, 'starred', true) ||
+          validateStringField(args, 'accountId') ||
+          validateStringField(args, 'folder')
+      )
+    case 'get_avatar':
+      return check(
+        validateAccountRef(args, false) ||
+          validateStringField(args, 'email', { nonEmpty: true }) ||
+          (args.accountId || args.id || args.email ? null : "Informe 'accountId' ou 'email'.")
+      )
+    case 'set_avatar':
+      return check(
+        validateAccountRef(args, true) ||
+          validateStringField(args, 'avatar', { required: true, nonEmpty: true })
+      )
+    case 'remove_avatar':
+      return validateAccountRef(args, true)
+    default:
+      return null
+  }
+}
+
+function buildTestAccountConfig(args: any): { ok: boolean; account?: any; error?: string } {
+  const email = String(args.email || '').trim()
+  const password = String(args.password || '').replace(/\s+/g, '')
+  const providerId =
+    typeof args.provider === 'string' && args.provider.trim()
+      ? args.provider.trim()
+      : detectProviderFromEmail(email)
+  const preset = (PROVIDERS as any)[providerId] || PROVIDERS.custom
+  const allowPrivateHost = args.allowPrivateHost === true
+  const imap = {
+    host: String(args.imap?.host ?? preset.imap.host ?? '').trim(),
+    port: args.imap?.port ?? preset.imap.port,
+    secure: args.imap?.secure ?? preset.imap.secure,
+    user: args.imap?.user || email
+  }
+  const smtp = {
+    host: String(args.smtp?.host ?? preset.smtp.host ?? '').trim(),
+    port: args.smtp?.port ?? preset.smtp.port,
+    secure: args.smtp?.secure ?? preset.smtp.secure,
+    requireTLS: args.smtp?.requireTLS ?? preset.smtp.requireTLS,
+    user: args.smtp?.user || email
+  }
+  const error =
+    validateMailServerConfig('IMAP', imap, { allowPrivateHost }) ||
+    validateMailServerConfig('SMTP', smtp, { allowPrivateHost })
+  if (error) return { ok: false, error }
+  return {
+    ok: true,
+    account: { email, password, imap, smtp, allowPrivateHost }
+  }
+}
+
+function emitEmailSent(account: any, data: { to: any; subject: any; messageId: any }): void {
+  safeSend({
+    type: 'event',
+    eventType: 'email_sent',
+    data: {
+      accountId: account?.id,
+      to: data.to,
+      subject: data.subject,
+      messageId: data.messageId
+    }
+  })
+}
+
 /**
  * Tool & Command Dispatcher
  */
-async function executeTool(toolName: string, args: any = {}): Promise<any> {
+async function executeTool(
+  toolName: string,
+  args: any = {},
+  context: { viaCommand?: boolean; fromAssistant?: boolean } = {}
+): Promise<any> {
+  if (typeof toolName !== 'string' || !toolName.trim()) {
+    return { ok: false, error: 'Ferramenta inválida.', errorCode: 'invalid_tool_name' }
+  }
+  if (!isPlainObject(args)) args = {}
+  const hostAssistantContext = isPlainObject(context)
+    ? Boolean((context as any).threadId || (context as any).assistantId || (context as any).turnStartedAt)
+    : false
+  if ((context.fromAssistant || context.viaCommand || hostAssistantContext) && RUNTIME_SENSITIVE_TOOLS.has(toolName)) {
+    return {
+      ok: false,
+      error: 'Ferramenta sensível disponível apenas para a interface da extensão.',
+      errorCode: 'forbidden_tool'
+    }
+  }
+  const validationError = validateToolArguments(toolName, args)
+  if (validationError) {
+    return { ok: false, error: validationError, errorCode: 'invalid_arguments' }
+  }
   switch (toolName) {
     case 'command': {
       const actualTool = args?.toolName || args?.tool
-      const actualArgs = args?.args || args
-      if (actualTool && actualTool !== 'command') {
-        return executeTool(actualTool, actualArgs)
+      const actualArgs = isPlainObject(args?.args) ? args.args : args
+      if (!actualTool || typeof actualTool !== 'string') {
+        return { ok: false, error: 'Ferramenta ausente no comando.', errorCode: 'invalid_arguments' }
       }
-      return { ok: false, error: 'Ferramenta ausente no comando.' }
+      if (actualTool === 'command' || !COMMAND_ALLOWED_TOOLS.has(actualTool)) {
+        return {
+          ok: false,
+          error: `Ferramenta não permitida via command: ${actualTool}`,
+          errorCode: 'forbidden_tool'
+        }
+      }
+      return executeTool(actualTool, actualArgs, { ...context, viaCommand: true })
     }
 
     // ── Account Management ──
@@ -412,7 +840,8 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
           persisted: false
         }
       }
-      const ok = await accountManager.removeAccount(args.id || args.accountId)
+      const accountRef = args.id || args.accountId
+      const ok = await accountManager.removeAccount(accountRef)
       if (!ok) {
         return {
           ok: false,
@@ -420,6 +849,11 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
           persisted: false
         }
       }
+      safeSend({
+        type: 'event',
+        eventType: 'account_status_changed',
+        data: { accountId: accountRef, status: 'disconnected' }
+      })
       return { ok: true, persisted: true }
     }
 
@@ -485,13 +919,11 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
     }
 
     case 'test_account': {
-      const tempAcc = {
-        email: args.email,
-        password: (args.password || '').replace(/\s+/g, ''),
-        imap: args.imap,
-        smtp: args.smtp
+      const built = buildTestAccountConfig(args)
+      if (!built.ok || !built.account) {
+        return { ok: false, error: built.error || 'Configuração da conta inválida.', errorCode: 'invalid_arguments' }
       }
-      const test = await testAccountConnection(tempAcc)
+      const test = await testAccountConnection(built.account)
       return test
     }
 
@@ -583,7 +1015,7 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Nenhuma conta de e-mail encontrada.' }
       try {
-        const messageId = args.messageId || args.id || args.uid
+        const messageId = resolveMessageIdentifier(args)
         const folder = args.folder || 'INBOX'
         const email = await fetchFullMessage(account, messageId, folder)
         if (!email) return { ok: false, error: 'E-mail não encontrado.' }
@@ -610,14 +1042,13 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Nenhuma conta de e-mail encontrada.' }
       try {
-        const messageId = args.messageId || args.id || args.uid
+        const messageId = resolveMessageIdentifier(args)
         const folder = args.folder || 'INBOX'
         const filename = args.filename
-        const part = args.part
 
-        const filePath = await downloadAttachmentToFile(account, messageId, folder, filename, part)
+        const filePath = await downloadAttachmentToFile(account, messageId, folder, filename)
         if (!filePath) {
-          return { ok: false, error: 'Não foi possível baixar o documento anexo.' }
+          return { ok: false, error: 'Anexo não encontrado na mensagem informada.' }
         }
 
         const openRes = await openFileWithDefaultApp(filePath)
@@ -642,14 +1073,13 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Nenhuma conta de e-mail encontrada.' }
       try {
-        const messageId = args.messageId || args.id || args.uid
+        const messageId = resolveMessageIdentifier(args)
         const folder = args.folder || 'INBOX'
         const filename = args.filename
-        const part = args.part
 
-        const filePath = await downloadAttachmentToFile(account, messageId, folder, filename, part)
+        const filePath = await downloadAttachmentToFile(account, messageId, folder, filename)
         if (!filePath) {
-          return { ok: false, error: 'Não foi possível baixar o documento anexo.' }
+          return { ok: false, error: 'Anexo não encontrado na mensagem informada.' }
         }
 
         const saveRes = await saveAttachmentWithDialog(filePath, filename)
@@ -678,7 +1108,7 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
       try {
-        const messageId = args.messageId || args.id || args.uid
+        const messageId = resolveMessageIdentifier(args)
         const folder = args.folder || 'INBOX'
         const filename = args.filename
         const filePath = await downloadAttachmentToFile(account, messageId, folder, filename)
@@ -739,15 +1169,10 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
           attachments: args.attachments
         })
         if (result.ok) {
-          safeSend({
-            type: 'event',
-            eventType: 'email_sent',
-            data: {
-              accountId: account.id,
-              to: args.to,
-              subject: args.subject,
-              messageId: result.messageId
-            }
+          emitEmailSent(account, {
+            to: args.to,
+            subject: args.subject,
+            messageId: result.messageId
           })
           return {
             ok: true,
@@ -798,7 +1223,7 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Nenhuma conta de e-mail configurada.' }
       try {
-        const origEmail = await fetchFullMessage(account, args.messageId, args.folder || 'INBOX')
+        const origEmail = await fetchFullMessage(account, resolveMessageIdentifier(args), args.folder || 'INBOX')
         if (!origEmail) return { ok: false, error: 'E-mail original não encontrado para resposta.' }
 
         const replyToAddress = origEmail.replyTo?.[0]?.address || origEmail.from.address
@@ -822,6 +1247,7 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
         })
 
         if (result.ok) {
+          emitEmailSent(account, { to: replyToAddress, subject, messageId: result.messageId })
           return {
             ok: true,
             messageId: result.messageId,
@@ -839,7 +1265,7 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Nenhuma conta de e-mail configurada.' }
       try {
-        const origEmail = await fetchFullMessage(account, args.messageId, args.folder || 'INBOX')
+        const origEmail = await fetchFullMessage(account, resolveMessageIdentifier(args), args.folder || 'INBOX')
         if (!origEmail) return { ok: false, error: 'E-mail original não encontrado para encaminhamento.' }
 
         const subject = origEmail.subject.startsWith('Fwd:') || origEmail.subject.startsWith('Enc:')
@@ -857,6 +1283,7 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
         })
 
         if (result.ok) {
+          emitEmailSent(account, { to: args.to, subject, messageId: result.messageId })
           return {
             ok: true,
             messageId: result.messageId,
@@ -873,8 +1300,8 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
     case 'mark_as_read': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const uid = parseInt(args.messageId || args.uid, 10)
-      const ok = await setMessageReadStatus(account, uid, true, args.folder || 'INBOX')
+      const ok = await setMessageReadStatus(account, resolveMessageIdentifier(args), true, args.folder || 'INBOX')
+      if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta informada.' }
       if (ok) {
         accountManager.checkAllAccountsForNewEmails().catch((err: any) =>
           logDiagnostic(`[runtime:momai-emails] Background check after mark_as_read failed: ${err?.message || err}`)
@@ -893,8 +1320,8 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
     case 'mark_as_unread': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const uid = parseInt(args.messageId || args.uid, 10)
-      const ok = await setMessageReadStatus(account, uid, false, args.folder || 'INBOX')
+      const ok = await setMessageReadStatus(account, resolveMessageIdentifier(args), false, args.folder || 'INBOX')
+      if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta informada.' }
       if (ok) {
         accountManager.checkAllAccountsForNewEmails().catch((err: any) =>
           logDiagnostic(`[runtime:momai-emails] Background check after mark_as_unread failed: ${err?.message || err}`)
@@ -911,24 +1338,29 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
     case 'toggle_starred': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const uid = parseInt(args.messageId || args.uid, 10)
-      const ok = await setMessageStarredStatus(account, uid, Boolean(args.starred), args.folder || 'INBOX')
+      const ok = await setMessageStarredStatus(account, resolveMessageIdentifier(args), args.starred, args.folder || 'INBOX')
+      if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta informada.' }
       return { ok }
     }
 
     case 'delete_email': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const uid = parseInt(args.messageId || args.uid, 10)
-      const ok = await deleteMessage(account, uid, args.folder || 'INBOX')
+      const ok = await deleteMessage(account, resolveMessageIdentifier(args), args.folder || 'INBOX')
+      if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta informada.' }
       return { ok, instruction: 'E-mail excluído com sucesso.' }
     }
 
     case 'move_email': {
       const account = await resolveAccountForTool(args.accountId)
       if (!account) return { ok: false, error: 'Conta não encontrada.' }
-      const uid = parseInt(args.messageId || args.uid, 10)
-      const ok = await moveMessage(account, uid, args.fromFolder || 'INBOX', args.toFolder)
+      const ok = await moveMessage(
+        account,
+        resolveMessageIdentifier(args),
+        args.fromFolder || 'INBOX',
+        args.toFolder
+      )
+      if (!ok) return { ok: false, error: 'E-mail não encontrado na pasta de origem.' }
       return { ok, instruction: `E-mail movido para ${args.toFolder}.` }
     }
 
@@ -984,8 +1416,7 @@ async function executeTool(toolName: string, args: any = {}): Promise<any> {
   }
 }
 
-// Listen to messages from MomAI extension host
-process.on('message', async (msg: any) => {
+async function handleHostMessage(msg: any): Promise<void> {
   if (!msg || typeof msg !== 'object') return
   if (msg.type === 'storage-response') {
     try {
@@ -998,6 +1429,13 @@ process.on('message', async (msg: any) => {
   if (msg.type === 'execute') {
     const { requestId, payload } = msg
     const { toolName, args } = payload || {}
+    const hostContext = isPlainObject(payload?.context) ? payload.context : {}
+    const fromAssistant = Boolean(
+      hostContext.threadId ||
+        hostContext.assistantId ||
+        hostContext.turnStartedAt ||
+        payload?.threadId
+    )
     const TOOL_TIMEOUT_MS = 60_000 // 60s safeguard to respond before server 120s timeout
     let timer: NodeJS.Timeout | null = null
     try {
@@ -1006,7 +1444,7 @@ process.on('message', async (msg: any) => {
           reject(new Error(`A execução da ferramenta '${toolName}' excedeu o tempo limite de ${TOOL_TIMEOUT_MS / 1000}s.`))
         }, TOOL_TIMEOUT_MS)
       })
-      const result = await Promise.race([executeTool(toolName, args), timeoutPromise])
+      const result = await Promise.race([executeTool(toolName, args, { fromAssistant }), timeoutPromise])
       if (timer) clearTimeout(timer)
       safeSend({ type: 'response', requestId, result })
     } catch (err: any) {
@@ -1020,13 +1458,23 @@ process.on('message', async (msg: any) => {
   } else if (msg.type === 'shutdown') {
     process.exit(0)
   }
-})
+}
 
-process.on('disconnect', () => {
-  process.exit(0)
-})
+if (!IS_TEST_ENV) {
+  // Listen to messages from MomAI extension host
+  process.on('message', handleHostMessage)
+  process.on('disconnect', () => {
+    process.exit(0)
+  })
+}
 
 module.exports = {
   execute: executeTool,
-  executeTool
+  executeTool,
+  handleHostMessage,
+  validateToolArguments,
+  resolveMessageIdentifier,
+  buildTestAccountConfig,
+  RUNTIME_SENSITIVE_TOOLS,
+  COMMAND_ALLOWED_TOOLS
 }
