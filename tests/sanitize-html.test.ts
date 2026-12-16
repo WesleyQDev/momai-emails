@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { sanitizeEmailHtml, escapeHtmlAttribute } from '../src/services/sanitize-html'
+import { sanitizeEmailHtml, escapeHtmlAttribute, inferIsHtml } from '../src/services/sanitize-html'
 
 describe('sanitizeEmailHtml', () => {
   it('delegates to the purifier with the email sanitize config', async () => {
@@ -32,6 +32,14 @@ describe('sanitizeEmailHtml', () => {
       expect(clean).toContain('https://x/y.png')
       expect(seenConfig.FORBID_TAGS).toContain('script')
       expect(seenConfig.FORBID_TAGS).toContain('iframe')
+      // Useful rich formatting survives sanitization while handlers are forbidden.
+      expect(seenConfig.ADD_TAGS).toContain('style')
+      expect(seenConfig.ADD_ATTR).toEqual(
+        expect.arrayContaining(['style', 'class', 'width', 'height', 'colspan', 'rowspan'])
+      )
+      expect(seenConfig.FORBID_ATTR).toEqual(
+        expect.arrayContaining(['onerror', 'onload', 'onclick', 'formaction'])
+      )
     } finally {
       vi.doUnmock('dompurify')
       vi.resetModules()
@@ -76,6 +84,25 @@ describe('sanitizeEmailHtml', () => {
 
       expect(mod.sanitizeEmailHtml(dirty)).toBe('')
     })
+  })
+})
+
+describe('inferIsHtml (UI-02)', () => {
+  it('keeps plain text and escaped markup as non-HTML', () => {
+    expect(inferIsHtml('')).toBe(false)
+    expect(inferIsHtml('Olá, tudo bem?')).toBe(false)
+    expect(inferIsHtml('&lt;b&gt;não é tag&lt;/b&gt;')).toBe(false)
+    expect(inferIsHtml('a < b e c > d')).toBe(false)
+  })
+
+  it('detects rich content, links, lists, tables, line breaks and inline images', () => {
+    expect(inferIsHtml('<b>Olá</b>')).toBe(true)
+    expect(inferIsHtml('<div style="color:red">Olá</div>')).toBe(true)
+    expect(inferIsHtml('<a href="https://example.com">link</a>')).toBe(true)
+    expect(inferIsHtml('<ul><li>item</li></ul>')).toBe(true)
+    expect(inferIsHtml('<table><tr><td>célula</td></tr></table>')).toBe(true)
+    expect(inferIsHtml('linha 1<br>linha 2')).toBe(true)
+    expect(inferIsHtml('<img src="data:image/png;base64,AAAA" alt="x">')).toBe(true)
   })
 })
 

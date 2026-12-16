@@ -53,8 +53,54 @@ import { getHostOverlayRoot } from './overlay-root'
 import { useExtensionLocale } from '../services/i18n'
 import { closeAndSaveDraftInBackground } from '../services/draft'
 import { closeAndSendInBackground } from '../services/send'
-import { sanitizeEmailHtml, escapeHtmlAttribute } from '../services/sanitize-html'
+import { sanitizeEmailHtml, inferIsHtml } from '../services/sanitize-html'
 import { OfficialFileIcon, formatFileSize, getAttachmentFileInfo } from './AttachmentBadge'
+
+// UI-05: attachment ingestion limits. Keeping them in the renderer avoids
+// building multi-megabyte data URLs that the worker could never send and
+// bounds memory/network work triggered by drops or pasted links.
+export const MAX_ATTACHMENT_FILES = 20
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+export const MAX_URL_IMAGE_BYTES = 10 * 1024 * 1024
+export const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
+export const ATTACHMENT_FETCH_TIMEOUT_MS = 15_000
+
+const ALLOWED_REMOTE_IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/avif',
+  'image/svg+xml'
+])
+
+/** Only http(s) URLs may be fetched for attachment ingestion. */
+export function isHttpUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw.trim())
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/** Normalizes an image content-type header and rejects non-image types. */
+export function getAllowedImageContentType(raw: string): string | null {
+  const type = (raw || '').split(';')[0].trim().toLowerCase()
+  if (!type) return null
+  if (type === 'image/jpg') return 'image/jpeg'
+  return ALLOWED_REMOTE_IMAGE_TYPES.has(type) ? type : null
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(reader.error || new Error('Failed to read blob'))
+    reader.readAsDataURL(blob)
+  })
+}
 
 interface EmailComposerProps {
   isOpen: boolean
@@ -122,7 +168,7 @@ function extractImageUrlsFromDataTransfer(dataTransfer: DataTransfer): string[] 
       const imgs = doc.querySelectorAll('img')
       imgs.forEach((img) => {
         const src = img.getAttribute('src')
-        if (src && !src.startsWith('data:image/svg+xml;base64,PHN2Zy')) {
+        if (src && isHttpUrl(src) && !src.startsWith('data:image/svg+xml;base64,PHN2Zy')) {
           urls.push(src)
         }
       })
@@ -142,28 +188,24 @@ function extractImageUrlsFromDataTransfer(dataTransfer: DataTransfer): string[] 
         const matchBing = text.match(/[?&]mediaurl=([^&]+)/i)
         if (matchBing && matchBing[1]) {
           const decoded = decodeURIComponent(matchBing[1])
-          if (decoded && !urls.includes(decoded)) {
+          if (isHttpUrl(decoded) && !urls.includes(decoded)) {
             urls.unshift(decoded)
           }
         }
         const matchGoogle = text.match(/[?&]imgurl=([^&]+)/i)
         if (matchGoogle && matchGoogle[1]) {
           const decoded = decodeURIComponent(matchGoogle[1])
-          if (decoded && !urls.includes(decoded)) {
+          if (isHttpUrl(decoded) && !urls.includes(decoded)) {
             urls.unshift(decoded)
           }
         }
-      } else if (
-        text.startsWith('http://') ||
-        text.startsWith('https://') ||
-        text.startsWith('data:image/') ||
-        text.startsWith('blob:')
-      ) {
+      } else if (text.startsWith('http://') || text.startsWith('https://')) {
+        // UI-05: remote attachment ingestion is limited to http(s). data: and
+        // blob: URLs are intentionally ignored here (blob URLs from other apps
+        // are opaque and cannot be size-checked before fetching).
         const isImageExt = /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif)(\?.*)?$/i.test(text)
-        if (isImageExt || text.startsWith('data:image/') || text.startsWith('blob:')) {
-          if (!urls.includes(text)) {
-            urls.push(text)
-          }
+        if (isImageExt && !urls.includes(text)) {
+          urls.push(text)
         }
       }
     } catch {
@@ -230,6 +272,10 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   const [subject, setSubject] = useState('')
   const subjectHistoryStore = useMemo(() => new ScopedHistoryStore('emails:subject', 100), [])
   const bodyHistoryStore = useMemo(() => new ScopedHistoryStore('emails:body', 300), [])
+  // UI-04: history is loaded once when the composer opens and cached in a ref
+  // instead of parsing localStorage on every keystroke.
+  const bodyHistoryRef = useRef<Array<{ text: string; count?: number; lastUsed?: number }>>([])
+  const suggestionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const removeGhostSuggestion = useCallback(() => {
     try {
@@ -240,13 +286,17 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
     } catch {}
   }, [])
 
-  useEffect(() => {
+  const loadBodyHistory = useCallback(() => {
     try {
-      const existing = bodyHistoryStore.load()
-      if (existing.length === 0) {
+      let entries = bodyHistoryStore.load()
+      if (!entries || entries.length === 0) {
         DEFAULT_EMAIL_PHRASES.forEach((p) => bodyHistoryStore.save(p))
+        entries = bodyHistoryStore.load()
       }
-    } catch {}
+      bodyHistoryRef.current = Array.isArray(entries) ? entries : []
+    } catch {
+      bodyHistoryRef.current = []
+    }
   }, [bodyHistoryStore])
 
   const updateBodySuggestion = useCallback(() => {
@@ -274,8 +324,8 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       if (!trimmedQuery || trimmedQuery.length < 2) return
 
       const queryLower = trimmedQuery.toLowerCase()
-      const entries = bodyHistoryStore.load()
-      const match = entries.find((e: any) => {
+      const entries = bodyHistoryRef.current
+      const match = entries.find((e) => {
         const el = e.text.toLowerCase()
         return el.startsWith(queryLower) && el !== queryLower
       })
@@ -299,7 +349,26 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       sel.removeAllRanges()
       sel.addRange(range)
     } catch {}
-  }, [bodyHistoryStore, removeGhostSuggestion])
+  }, [removeGhostSuggestion])
+
+  const cancelScheduledBodySuggestion = useCallback(() => {
+    if (suggestionTimerRef.current !== null) {
+      clearTimeout(suggestionTimerRef.current)
+      suggestionTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleBodySuggestion = useCallback(
+    (delay = 120) => {
+      cancelScheduledBodySuggestion()
+      suggestionTimerRef.current = setTimeout(() => {
+        suggestionTimerRef.current = null
+        updateBodySuggestion()
+      }, delay)
+    },
+    [cancelScheduledBodySuggestion, updateBodySuggestion]
+  )
+
   const [body, setBody] = useState('')
   const [isHtml, setIsHtml] = useState(false)
   const [attachments, setAttachments] = useState<OutgoingAttachment[]>([])
@@ -318,10 +387,13 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   // never over the host sidebar/title bar). Read once on mount, like
   // ConfirmDialog, so the portal target never changes mid-session.
   const [overlayRoot] = useState<HTMLElement | null>(() => getHostOverlayRoot())
-  const [selectedInlineImg, setSelectedInlineImg] = useState<HTMLImageElement | null>(null)
+  // UI-03: store only the inline image id, never a live DOM node that becomes
+  // stale when the editor HTML is refreshed.
+  const [selectedInlineImageId, setSelectedInlineImageId] = useState<string | null>(null)
   const dragCounter = useRef(0)
   // Tracks which initialData was applied, so account refreshes never reset the editor.
   const appliedInitialRef = useRef<{ open: boolean; data?: Partial<SendEmailPayload> }>({ open: false })
+  const attachmentsRef = useRef<OutgoingAttachment[]>([])
 
   // Refs for editor and file inputs
   const editorRef = useRef<HTMLDivElement>(null)
@@ -361,31 +433,44 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       if (editorRef.current) {
         editorRef.current.innerHTML = initBody
       }
+      savedSelectionRef.current = null
       setIsHtml(Boolean(initialData?.isHtml))
-      setAttachments(initialData?.attachments || [])
+      const initAttachments = initialData?.attachments || []
+      attachmentsRef.current = initAttachments
+      setAttachments(initAttachments)
       setError(null)
       setDraftId(initialData?.draftId)
       setDraftFolder(initialData?.draftFolder)
       setDraftUid(initialData?.draftUid)
       setIsMinimized(false)
       setIsDraggingOver(false)
-      setSelectedInlineImg(null)
+      setSelectedInlineImageId(null)
       setRecentRecipients(getRecentRecipients())
+      loadBodyHistory()
     } else if (!isOpen && appliedInitialRef.current.open) {
       appliedInitialRef.current = { open: false, data: undefined }
+      cancelScheduledBodySuggestion()
+      removeGhostSuggestion()
     }
     // accounts/activeAccountId are read only on open, never as reset triggers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialData])
 
-  // Sync editor content when initialData changes
   useEffect(() => {
-    if (editorRef.current && isOpen && body !== editorRef.current.innerHTML) {
-      if (document.activeElement !== editorRef.current) {
-        editorRef.current.innerHTML = body
-      }
+    return () => {
+      cancelScheduledBodySuggestion()
     }
-  }, [body, isOpen])
+  }, [cancelScheduledBodySuggestion])
+
+  // The editor is unmounted while minimized; restore its content from the
+  // last snapshot when the composer is expanded again (UI-04 avoids per-key
+  // state writes, so snapshot only at minimize boundaries).
+  useEffect(() => {
+    if (!isOpen || isMinimized) return
+    if (editorRef.current && body && editorRef.current.innerHTML !== body) {
+      editorRef.current.innerHTML = body
+    }
+  }, [isMinimized, isOpen])
 
   // Close autofill & context menu on outside click
   useEffect(() => {
@@ -407,89 +492,218 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
 
   // Selection helpers
   const saveSelection = () => {
+    const editor = editorRef.current
     const sel = window.getSelection()
-    if (sel && sel.rangeCount > 0) {
-      savedSelectionRef.current = sel.getRangeAt(0).cloneRange()
+    if (!editor || !sel || sel.rangeCount === 0) return
+    const range = sel.getRangeAt(0)
+    if (editor.contains(range.commonAncestorContainer)) {
+      savedSelectionRef.current = range.cloneRange()
     }
   }
 
   const restoreSelection = () => {
     if (!editorRef.current) return
     editorRef.current.focus()
-    if (savedSelectionRef.current) {
-      const sel = window.getSelection()
-      if (sel) {
-        sel.removeAllRanges()
-        sel.addRange(savedSelectionRef.current)
-      }
+    const sel = window.getSelection()
+    if (!sel) return
+    if (
+      savedSelectionRef.current &&
+      editorRef.current.contains(savedSelectionRef.current.commonAncestorContainer)
+    ) {
+      sel.removeAllRanges()
+      sel.addRange(savedSelectionRef.current)
     }
+  }
+
+  // Returns a live range inside the editor, restoring the saved selection or
+  // putting the caret at the end when the selection lives elsewhere.
+  const ensureSelectionInEditor = (): Range | null => {
+    const editor = editorRef.current
+    if (!editor || typeof window === 'undefined') return null
+    const sel = window.getSelection()
+    if (!sel) return null
+    if (sel.rangeCount > 0 && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      return sel.getRangeAt(0)
+    }
+    if (
+      savedSelectionRef.current &&
+      editor.contains(savedSelectionRef.current.commonAncestorContainer)
+    ) {
+      sel.removeAllRanges()
+      sel.addRange(savedSelectionRef.current)
+      return sel.getRangeAt(0)
+    }
+    const range = document.createRange()
+    range.selectNodeContents(editor)
+    range.collapse(false)
+    sel.removeAllRanges()
+    sel.addRange(range)
+    return range
+  }
+
+  const placeCaretAfter = (node: Node) => {
+    const sel = window.getSelection()
+    if (!sel) return
+    const after = document.createRange()
+    after.setStartAfter(node)
+    after.collapse(true)
+    sel.removeAllRanges()
+    sel.addRange(after)
+    if (editorRef.current && editorRef.current.contains(node)) {
+      savedSelectionRef.current = after.cloneRange()
+    }
+  }
+
+  // Inserts already-sanitized HTML through Selection/Range (no execCommand).
+  const insertSanitizedHtmlAtSelection = (sanitizedHtml: string): boolean => {
+    const editor = editorRef.current
+    if (!editor || !sanitizedHtml) return false
+    editor.focus()
+    removeGhostSuggestion()
+    const range = ensureSelectionInEditor()
+    if (!range) return false
+    range.deleteContents()
+    const template = document.createElement('template')
+    template.innerHTML = sanitizedHtml
+    const fragment = template.content
+    const lastNode = fragment.lastChild
+    range.insertNode(fragment)
+    if (lastNode) placeCaretAfter(lastNode)
+    return true
+  }
+
+  // Inserts plain text through Selection/Range without interpreting markup.
+  const insertPlainTextAtSelection = (text: string): boolean => {
+    const editor = editorRef.current
+    if (!editor) return false
+    editor.focus()
+    removeGhostSuggestion()
+    const range = ensureSelectionInEditor()
+    if (!range) return false
+    range.deleteContents()
+    const textNode = document.createTextNode(text)
+    range.insertNode(textNode)
+    placeCaretAfter(textNode)
+    return true
   }
 
   // Insert image directly INLINE into editor (used when pasting or inserting inline image)
   const insertInlineImage = (src: string, alt?: string) => {
+    const editor = editorRef.current
+    if (!editor) return
+    editor.focus()
+    removeGhostSuggestion()
+    const range = ensureSelectionInEditor()
+    if (!range) return
     const finalAlt = alt || t('composer.imageAlt')
-    if (!editorRef.current) return
-    editorRef.current.focus()
-    restoreSelection()
 
     const imgId = `img-inline-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-    const imgHtml = `<img id="${imgId}" src="${escapeHtmlAttribute(src)}" alt="${escapeHtmlAttribute(finalAlt)}" tabIndex="0" class="momai-inline-img hover:opacity-95 transition-all cursor-pointer" style="max-width: 100%; height: auto; border-radius: 8px; margin: 8px 0; display: block; box-shadow: 0 2px 8px rgba(0,0,0,0.15); outline: none;" />`
+    const img = document.createElement('img')
+    img.id = imgId
+    img.setAttribute('src', src)
+    img.setAttribute('alt', finalAlt)
+    img.tabIndex = 0
+    img.className = 'momai-inline-img hover:opacity-95 transition-all cursor-pointer'
+    img.style.maxWidth = '100%'
+    img.style.height = 'auto'
+    img.style.borderRadius = '8px'
+    img.style.margin = '8px 0'
+    img.style.display = 'block'
+    img.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)'
+    img.style.outline = 'none'
 
-    document.execCommand('insertHTML', false, imgHtml)
+    range.deleteContents()
+    range.insertNode(img)
+    placeCaretAfter(img)
     setIsHtml(true)
-    setBody(editorRef.current.innerHTML)
+  }
+
+  const appendAttachments = (items: OutgoingAttachment[]) => {
+    if (items.length === 0) return
+    const next = [...attachmentsRef.current, ...items]
+    attachmentsRef.current = next
+    setAttachments(next)
   }
 
   // Read files and add as ATTACHMENT TRAY below
   const addFilesAsAttachments = async (files: FileList | File[]) => {
+    const fileArray = Array.from(files)
+    if (fileArray.length === 0) return
     setIsProcessingAttachments(true)
+    setError(null)
     const newAttachments: OutgoingAttachment[] = []
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i]
-      try {
-        const att = await new Promise<OutgoingAttachment>((resolve) => {
-          const reader = new FileReader()
-          reader.onload = () => {
-            const base64Data = reader.result as string
-            resolve({
-              id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-              filename: file.name,
-              contentType: file.type || 'application/octet-stream',
-              size: file.size,
-              previewUrl: file.type.startsWith('image/') ? base64Data : undefined,
-              base64Data
+    let errorMessage: string | null = null
+    try {
+      for (const file of fileArray) {
+        if (attachmentsRef.current.length + newAttachments.length >= MAX_ATTACHMENT_FILES) {
+          errorMessage = t('composer.errors.tooManyAttachments', { max: MAX_ATTACHMENT_FILES })
+          break
+        }
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          if (!errorMessage) {
+            errorMessage = t('composer.errors.attachmentTooLarge', {
+              name: file.name,
+              size: formatFileSize(MAX_ATTACHMENT_BYTES)
             })
           }
-          reader.onerror = () => {
-            resolve({
-              id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-              filename: file.name,
-              contentType: file.type || 'application/octet-stream',
-              size: file.size
-            })
-          }
-          reader.readAsDataURL(file)
-        })
-        newAttachments.push(att)
-      } catch (err) {
-        console.error('[EmailComposer] Erro ao ler anexo de arquivo:', err)
+          continue
+        }
+        try {
+          const att = await new Promise<OutgoingAttachment>((resolve) => {
+            const reader = new FileReader()
+            reader.onload = () => {
+              const base64Data = reader.result as string
+              resolve({
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                filename: file.name,
+                contentType: file.type || 'application/octet-stream',
+                size: file.size,
+                previewUrl: file.type.startsWith('image/') ? base64Data : undefined,
+                base64Data
+              })
+            }
+            reader.onerror = () => {
+              resolve({
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                filename: file.name,
+                contentType: file.type || 'application/octet-stream',
+                size: file.size
+              })
+            }
+            reader.readAsDataURL(file)
+          })
+          newAttachments.push(att)
+        } catch (err) {
+          console.error('[EmailComposer] Erro ao ler anexo de arquivo:', err)
+        }
       }
+      appendAttachments(newAttachments)
+      if (errorMessage) setError(errorMessage)
+    } finally {
+      setIsProcessingAttachments(false)
     }
-    if (newAttachments.length > 0) {
-      setAttachments((prev) => [...prev, ...newAttachments])
-    }
-    setIsProcessingAttachments(false)
   }
 
   // Convert web image URLs into ATTACHMENT TRAY below
   const addUrlsAsAttachments = async (urls: string[]) => {
     if (urls.length === 0) return
     setIsProcessingAttachments(true)
+    setError(null)
     const newAttachments: OutgoingAttachment[] = []
-
-    for (const url of urls) {
-      try {
+    let errorMessage: string | null = null
+    try {
+      for (const url of urls) {
+        if (attachmentsRef.current.length + newAttachments.length >= MAX_ATTACHMENT_FILES) {
+          errorMessage = t('composer.errors.tooManyAttachments', { max: MAX_ATTACHMENT_FILES })
+          break
+        }
         const cleanUrl = url.trim()
+        // UI-05: only http(s) URLs can be fetched. data:/blob:/file: links are
+        // rejected instead of being handed to fetch or sent as bare previews.
+        if (!isHttpUrl(cleanUrl)) {
+          if (!errorMessage) errorMessage = t('composer.errors.invalidAttachmentUrl')
+          continue
+        }
         let filename = 'imagem_anexa.png'
         try {
           const urlObj = new URL(cleanUrl)
@@ -502,66 +716,69 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
           // fallback
         }
 
-        if (cleanUrl.startsWith('data:image/')) {
-          const mimeMatch = cleanUrl.match(/^data:([^;]+);base64,/)
-          const contentType = mimeMatch ? mimeMatch[1] : 'image/png'
-          newAttachments.push({
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            filename,
-            contentType,
-            size: Math.round((cleanUrl.length * 3) / 4),
-            previewUrl: cleanUrl,
-            base64Data: cleanUrl
-          })
-          continue
-        }
-
+        const controller = new AbortController()
+        const timeoutId = setTimeout(() => controller.abort(), ATTACHMENT_FETCH_TIMEOUT_MS)
         try {
-          const res = await fetch(cleanUrl)
-          const blob = await res.blob()
-          const att = await new Promise<OutgoingAttachment>((resolve) => {
-            const reader = new FileReader()
-            reader.onload = () => {
-              const base64Data = reader.result as string
-              resolve({
-                id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                filename,
-                contentType: blob.type || 'image/png',
-                size: blob.size,
-                previewUrl: base64Data,
-                base64Data
-              })
-            }
-            reader.onerror = () => {
-              resolve({
-                id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                filename,
-                contentType: blob.type || 'image/png',
-                size: blob.size,
-                previewUrl: cleanUrl
-              })
-            }
-            reader.readAsDataURL(blob)
+          const res = await fetch(cleanUrl, {
+            signal: controller.signal,
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer'
           })
-          newAttachments.push(att)
-        } catch {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          if (res.url && !isHttpUrl(res.url)) throw new Error('Unsupported redirect target')
+          const headerType = res.headers?.get?.('content-type') || ''
+          const contentType = getAllowedImageContentType(headerType)
+          if (!contentType) {
+            if (!errorMessage) {
+              errorMessage = t('composer.errors.unsupportedAttachmentType', {
+                type: headerType.split(';')[0].trim() || 'unknown'
+              })
+            }
+            continue
+          }
+          const contentLength = Number(res.headers?.get?.('content-length') || '')
+          if (Number.isFinite(contentLength) && contentLength > MAX_URL_IMAGE_BYTES) {
+            if (!errorMessage) {
+              errorMessage = t('composer.errors.attachmentTooLarge', {
+                name: filename,
+                size: formatFileSize(MAX_URL_IMAGE_BYTES)
+              })
+            }
+            continue
+          }
+          const blob = await res.blob()
+          if (blob.size > MAX_URL_IMAGE_BYTES) {
+            if (!errorMessage) {
+              errorMessage = t('composer.errors.attachmentTooLarge', {
+                name: filename,
+                size: formatFileSize(MAX_URL_IMAGE_BYTES)
+              })
+            }
+            continue
+          }
+          if (blob.size === 0) throw new Error('Empty image response')
+          const finalType = getAllowedImageContentType(blob.type || contentType) || contentType
+          const base64Data = await readBlobAsDataUrl(blob)
           newAttachments.push({
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             filename,
-            contentType: 'image/png',
-            size: 0,
-            previewUrl: cleanUrl
+            contentType: finalType,
+            size: blob.size,
+            previewUrl: base64Data,
+            base64Data
           })
+        } catch (err) {
+          console.warn('[EmailComposer] Falha ao baixar imagem para anexo:', err)
+          if (!errorMessage) errorMessage = t('composer.errors.attachmentFetchFailed')
+        } finally {
+          clearTimeout(timeoutId)
         }
-      } catch (err) {
-        console.error('[EmailComposer] Erro ao processar anexo de imagem:', err)
       }
+      appendAttachments(newAttachments)
+      if (errorMessage) setError(errorMessage)
+    } finally {
+      setIsProcessingAttachments(false)
     }
-
-    if (newAttachments.length > 0) {
-      setAttachments((prev) => [...prev, ...newAttachments])
-    }
-    setIsProcessingAttachments(false)
   }
 
   // 1. DRAG & DROP -> MUST GO TO ATTACHMENT TRAY BELOW
@@ -587,10 +804,28 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
     // C. Fallback: plain text snippet
     const text = e.dataTransfer.getData('text/plain')
     if (text && editorRef.current) {
-      editorRef.current.focus()
-      document.execCommand('insertText', false, text)
-      setBody(editorRef.current.innerHTML)
+      insertPlainTextAtSelection(text)
+      editorRef.current.dispatchEvent(new Event('input', { bubbles: true }))
     }
+  }
+
+  const readInlineImageFile = (file: File) => {
+    if (file.size > MAX_INLINE_IMAGE_BYTES) {
+      setError(
+        t('composer.errors.attachmentTooLarge', {
+          name: file.name,
+          size: formatFileSize(MAX_INLINE_IMAGE_BYTES)
+        })
+      )
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (reader.result) {
+        insertInlineImage(reader.result as string, file.name)
+      }
+    }
+    reader.readAsDataURL(file)
   }
 
   // 2. CLIPBOARD PASTE (Ctrl+V) -> MUST PASTE INLINE INSIDE MESSAGE BODY
@@ -605,13 +840,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
         e.preventDefault()
         setIsProcessingAttachments(true)
         for (const file of imageFiles) {
-          const reader = new FileReader()
-          reader.onload = () => {
-            if (reader.result) {
-              insertInlineImage(reader.result as string, file.name)
-            }
-          }
-          reader.readAsDataURL(file)
+          readInlineImageFile(file)
         }
         setIsProcessingAttachments(false)
       }
@@ -632,19 +861,34 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
         setIsProcessingAttachments(true)
         for (const item of imageItems) {
           const file = item.getAsFile()
-          if (file) {
-            const reader = new FileReader()
-            reader.onload = () => {
-              if (reader.result) {
-                insertInlineImage(reader.result as string, file.name)
-              }
-            }
-            reader.readAsDataURL(file)
-          }
+          if (file) readInlineImageFile(file)
         }
         setIsProcessingAttachments(false)
         return
       }
+    }
+
+    // UI-02: intercept rich HTML pastes (pages, Gmail, Word, etc.), sanitize
+    // with the shared e-mail policy, then insert via Selection/Range. Falling
+    // back to sanitized plain text keeps the fail-closed purifier path usable.
+    const html = e.clipboardData.getData ? e.clipboardData.getData('text/html') : ''
+    if (html) {
+      e.preventDefault()
+      if (!editorRef.current) return
+      editorRef.current.focus()
+      removeGhostSuggestion()
+      cancelScheduledBodySuggestion()
+      const cleanHtml = sanitizeEmailHtml(html)
+      if (cleanHtml) {
+        const inserted = insertSanitizedHtmlAtSelection(cleanHtml)
+        if (inserted && inferIsHtml(cleanHtml)) {
+          setIsHtml(true)
+        }
+      } else {
+        const plainText = e.clipboardData.getData ? e.clipboardData.getData('text/plain') : ''
+        if (plainText) insertPlainTextAtSelection(plainText)
+      }
+      editorRef.current.dispatchEvent(new Event('input', { bubbles: true }))
     }
   }
 
@@ -680,35 +924,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
               insertInlineImage(trimmed)
               return
             }
-            // Otherwise insert as plain text
-            let inserted = false
-            try {
-              inserted = document.execCommand('insertText', false, result.text)
-            } catch {}
-
-            if (!inserted) {
-              try {
-                const sel = window.getSelection()
-                if (sel && sel.rangeCount > 0) {
-                  const range = sel.getRangeAt(0)
-                  range.deleteContents()
-                  const textNode = document.createTextNode(result.text)
-                  range.insertNode(textNode)
-                  range.setStartAfter(textNode)
-                  range.setEndAfter(textNode)
-                  sel.removeAllRanges()
-                  sel.addRange(range)
-                  inserted = true
-                } else if (editorRef.current) {
-                  editorRef.current.appendChild(document.createTextNode(result.text))
-                  inserted = true
-                }
-              } catch {}
-            }
-
+            // Otherwise insert as plain text through Selection/Range
+            insertPlainTextAtSelection(result.text)
             if (editorRef.current) {
-              setBody(editorRef.current.innerHTML)
-              updateBodySuggestion()
               editorRef.current.dispatchEvent(new Event('input', { bubbles: true }))
             }
             return
@@ -719,49 +937,23 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       console.warn('[EmailComposer] sdk.clipboard.read error:', err)
     }
 
-    // Fallback via navigator.clipboard or document.execCommand
+    // Fallback via navigator.clipboard
     try {
       const text = await navigator.clipboard?.readText?.()
       if (text) {
-        let inserted = false
-        try {
-          inserted = document.execCommand('insertText', false, text)
-        } catch {}
-
-        if (!inserted) {
-          try {
-            const sel = window.getSelection()
-            if (sel && sel.rangeCount > 0) {
-              const range = sel.getRangeAt(0)
-              range.deleteContents()
-              const textNode = document.createTextNode(text)
-              range.insertNode(textNode)
-              range.setStartAfter(textNode)
-              range.setEndAfter(textNode)
-              sel.removeAllRanges()
-              sel.addRange(range)
-              inserted = true
-            } else if (editorRef.current) {
-              editorRef.current.appendChild(document.createTextNode(text))
-              inserted = true
-            }
-          } catch {}
-        }
-
+        insertPlainTextAtSelection(text)
         if (editorRef.current) {
-          setBody(editorRef.current.innerHTML)
-          updateBodySuggestion()
           editorRef.current.dispatchEvent(new Event('input', { bubbles: true }))
         }
         return
       }
     } catch {}
 
-    // Last resort fallback
+    // Last resort when neither SDK nor navigator clipboard is available: the
+    // native paste command is the only synchronous way to read the clipboard.
     try {
       document.execCommand('paste')
       if (editorRef.current) {
-        setBody(editorRef.current.innerHTML)
         editorRef.current.dispatchEvent(new Event('input', { bubbles: true }))
       }
     } catch {
@@ -770,62 +962,89 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   }
 
   // 4. INLINE IMAGE CLICK SELECTION & DELETE / BACKSPACE HANDLING
+  const findInlineImageById = (id: string | null): HTMLImageElement | null => {
+    if (!id || !editorRef.current) return null
+    const imgs = editorRef.current.querySelectorAll('img')
+    for (let i = 0; i < imgs.length; i++) {
+      const img = imgs[i] as HTMLImageElement
+      if (img.id === id) return img
+    }
+    return null
+  }
+
+  const resetInlineImageOutline = (id: string | null) => {
+    const img = findInlineImageById(id)
+    if (!img) return
+    img.style.outline = 'none'
+    img.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)'
+  }
+
   const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
     removeGhostSuggestion()
+    cancelScheduledBodySuggestion()
     const target = e.target as HTMLElement
     if (target && target.tagName === 'IMG') {
-      // Highlight selected image
-      setSelectedInlineImg(target as HTMLImageElement)
-      const imgs = editorRef.current?.querySelectorAll('img')
-      imgs?.forEach((img) => {
-        img.style.outline = 'none'
-        img.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)'
-      })
-      target.style.outline = '2px solid rgb(var(--info, 59 130 246))'
-      target.style.boxShadow = '0 0 0 4px rgba(59, 130, 246, 0.3)'
-      target.focus()
-    } else {
-      // Clear image selection
-      if (selectedInlineImg) {
-        selectedInlineImg.style.outline = 'none'
-        selectedInlineImg.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)'
-        setSelectedInlineImg(null)
+      // Highlight selected image; keep only its id in state so an editor
+      // HTML rewrite can never leave a detached node behind (UI-03).
+      resetInlineImageOutline(selectedInlineImageId)
+      const img = target as HTMLImageElement
+      if (!img.id) {
+        img.id = `img-inline-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       }
+      setSelectedInlineImageId(img.id)
+      const imgs = editorRef.current?.querySelectorAll('img')
+      imgs?.forEach((other) => {
+        other.style.outline = 'none'
+        other.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)'
+      })
+      img.style.outline = '2px solid rgb(var(--info, 59 130 246))'
+      img.style.boxShadow = '0 0 0 4px rgba(59, 130, 246, 0.3)'
+      img.focus()
+    } else if (selectedInlineImageId) {
+      resetInlineImageOutline(selectedInlineImageId)
+      setSelectedInlineImageId(null)
     }
   }
 
   const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Tab' || e.key === 'ArrowRight') {
+    // UI-03: Tab accepts the inline ghost completion only while a ghost is
+    // actually visible. Without a ghost, Tab keeps normal keyboard navigation;
+    // ArrowRight is never intercepted so the caret moves normally.
+    if (e.key === 'Tab' && !e.shiftKey) {
       const ghost = editorRef.current?.querySelector('#momai-body-ghost')
       if (ghost && ghost.textContent) {
         e.preventDefault()
         const textToInsert = ghost.textContent
         ghost.remove()
-        document.execCommand('insertText', false, textToInsert)
-        if (editorRef.current) {
-          setBody(editorRef.current.innerHTML)
-        }
+        insertPlainTextAtSelection(textToInsert)
         return
       }
     }
 
     if (e.key === 'Escape') {
+      cancelScheduledBodySuggestion()
       removeGhostSuggestion()
       return
     }
 
+    cancelScheduledBodySuggestion()
     removeGhostSuggestion()
 
     if (e.key === 'Delete' || e.key === 'Backspace') {
-      // If an inline image is explicitly selected
-      if (selectedInlineImg && selectedInlineImg.parentNode) {
-        e.preventDefault()
-        selectedInlineImg.remove()
-        setSelectedInlineImg(null)
-        if (editorRef.current) {
-          setBody(editorRef.current.innerHTML)
+      // If an inline image is explicitly selected, re-query it by id so a
+      // refreshed editor DOM cannot leave us pointing at a stale node.
+      if (selectedInlineImageId) {
+        const selectedImg = findInlineImageById(selectedInlineImageId)
+        if (selectedImg && selectedImg.parentNode) {
+          e.preventDefault()
+          selectedImg.remove()
+          setSelectedInlineImageId(null)
+          if (editorRef.current) {
+            editorRef.current.dispatchEvent(new Event('input', { bubbles: true }))
+          }
+          return
         }
-        return
+        setSelectedInlineImageId(null)
       }
 
       // Check if current selection focus is an image node
@@ -842,9 +1061,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
           if (imgElem) {
             e.preventDefault()
             imgElem.remove()
-            setSelectedInlineImg(null)
+            setSelectedInlineImageId(null)
             if (editorRef.current) {
-              setBody(editorRef.current.innerHTML)
+              editorRef.current.dispatchEvent(new Event('input', { bubbles: true }))
             }
             return
           }
@@ -882,20 +1101,25 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   }
 
   const removeAttachment = (id: string) => {
-    setAttachments((prev) => {
-      const target = prev.find((a) => a.id === id)
-      if (target?.previewUrl && target.previewUrl.startsWith('blob:')) {
-        try {
-          URL.revokeObjectURL(target.previewUrl)
-        } catch {}
-      }
-      return prev.filter((a) => a.id !== id)
-    })
+    const target = attachmentsRef.current.find((a) => a.id === id)
+    if (target?.previewUrl && target.previewUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(target.previewUrl)
+      } catch {}
+    }
+    const next = attachmentsRef.current.filter((a) => a.id !== id)
+    attachmentsRef.current = next
+    setAttachments(next)
   }
 
   const getCurrentBody = () => {
     removeGhostSuggestion()
-    return editorRef.current ? editorRef.current.innerHTML : body
+    cancelScheduledBodySuggestion()
+    // UI-02: sanitize the live editor HTML (and the fallback state) before it
+    // is sent or saved as a draft, even if markup was pasted before the paste
+    // handler intercepted it or inserted programmatically.
+    const raw = editorRef.current ? editorRef.current.innerHTML : body
+    return sanitizeEmailHtml(raw)
   }
 
   const handleCloseSaveDraft = () => {
@@ -913,7 +1137,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       to: to.trim(),
       subject: subject.trim() || t('composer.defaultSubject'),
       body: currentContent,
-      isHtml: isHtml || currentContent.includes('<img'),
+      isHtml: isHtml || inferIsHtml(currentContent),
       cc: cc.trim() || undefined,
       bcc: bcc.trim() || undefined,
       inReplyTo: initialData?.inReplyTo,
@@ -963,6 +1187,17 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
     onClose()
   }
 
+  const handleToggleMinimize = () => {
+    if (!isMinimized) {
+      cancelScheduledBodySuggestion()
+      removeGhostSuggestion()
+      if (editorRef.current) {
+        setBody(editorRef.current.innerHTML)
+      }
+    }
+    setIsMinimized(!isMinimized)
+  }
+
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault()
     if (!to.trim()) {
@@ -981,7 +1216,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       to: to.trim(),
       subject: subject.trim() || t('composer.defaultSubject'),
       body: currentContent,
-      isHtml: isHtml || currentContent.includes('<img'),
+      isHtml: isHtml || inferIsHtml(currentContent),
       cc: cc.trim() || undefined,
       bcc: bcc.trim() || undefined,
       inReplyTo: initialData?.inReplyTo,
@@ -1005,6 +1240,155 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
     })
     setError(null)
     closeAndSendInBackground(onClose, () => onSend(payload))
+  }
+
+  const restoreSelectionRangeForMenu = (): Range | null => {
+    const editor = editorRef.current
+    if (!editor) return null
+    editor.focus()
+    restoreSelection()
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0) return null
+    const range = sel.getRangeAt(0)
+    return editor.contains(range.commonAncestorContainer) ? range : null
+  }
+
+  const writeRangeToClipboard = async (range: Range): Promise<boolean> => {
+    try {
+      const selectedText = range.toString()
+      const container = document.createElement('div')
+      container.appendChild(range.cloneContents())
+      const html = container.innerHTML
+      const clipboard = typeof navigator !== 'undefined' ? (navigator.clipboard as any) : null
+      if (clipboard) {
+        const ClipboardItemCtor = (globalThis as any).ClipboardItem
+        if (typeof clipboard.write === 'function' && typeof ClipboardItemCtor === 'function') {
+          try {
+            await clipboard.write([
+              new ClipboardItemCtor({
+                'text/html': new Blob([html], { type: 'text/html' }),
+                'text/plain': new Blob([selectedText], { type: 'text/plain' })
+              })
+            ])
+            return true
+          } catch {
+            // Try the plain-text API before the legacy fallback.
+          }
+        }
+        if (typeof clipboard.writeText === 'function') {
+          await clipboard.writeText(selectedText)
+          return true
+        }
+      }
+    } catch {}
+    // Legacy fallback only for embedded webviews without async clipboard.
+    try {
+      return document.execCommand('copy')
+    } catch {
+      return false
+    }
+  }
+
+  const copySelectionFromMenu = async () => {
+    const range = restoreSelectionRangeForMenu()
+    if (!range || range.collapsed) return
+    await writeRangeToClipboard(range)
+  }
+
+  const cutSelectionFromMenu = async () => {
+    const editor = editorRef.current
+    const range = restoreSelectionRangeForMenu()
+    if (!editor || !range || range.collapsed) return
+    const copied = await writeRangeToClipboard(range)
+    if (!copied) return
+    if (!editor.contains(range.commonAncestorContainer)) return
+    range.deleteContents()
+    range.collapse(true)
+    const sel = window.getSelection()
+    if (sel) {
+      sel.removeAllRanges()
+      sel.addRange(range)
+    }
+    savedSelectionRef.current = range.cloneRange()
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  const selectAllEditorContent = () => {
+    const editor = editorRef.current
+    if (!editor) return
+    editor.focus()
+    removeGhostSuggestion()
+    cancelScheduledBodySuggestion()
+    const sel = window.getSelection()
+    if (!sel) return
+    const range = document.createRange()
+    range.selectNodeContents(editor)
+    sel.removeAllRanges()
+    sel.addRange(range)
+    savedSelectionRef.current = range.cloneRange()
+  }
+
+  const removeFormattingFromSelection = () => {
+    const editor = editorRef.current
+    if (!editor) return
+    removeGhostSuggestion()
+    cancelScheduledBodySuggestion()
+    const range = restoreSelectionRangeForMenu()
+    if (!range || range.collapsed) return
+    const fragment = range.extractContents()
+    const formatTags = new Set([
+      'B',
+      'STRONG',
+      'I',
+      'EM',
+      'U',
+      'S',
+      'STRIKE',
+      'SPAN',
+      'FONT',
+      'SUB',
+      'SUP',
+      'MARK',
+      'SMALL',
+      'BIG'
+    ])
+    const elements: Element[] = []
+    const collect = (node: Node) => {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        elements.push(node as Element)
+        node.childNodes.forEach((child) => collect(child))
+      }
+    }
+    fragment.childNodes.forEach((child) => collect(child))
+    for (const el of elements) {
+      if (!el.parentNode) continue
+      if (formatTags.has(el.tagName)) {
+        while (el.firstChild) el.parentNode.insertBefore(el.firstChild, el)
+        el.parentNode.removeChild(el)
+      } else {
+        el.removeAttribute('style')
+        el.removeAttribute('class')
+        el.removeAttribute('color')
+        el.removeAttribute('face')
+        el.removeAttribute('size')
+        el.removeAttribute('align')
+      }
+    }
+    const firstNode = fragment.firstChild
+    const lastNode = fragment.lastChild
+    range.insertNode(fragment)
+    if (firstNode && lastNode) {
+      const newRange = document.createRange()
+      newRange.setStartBefore(firstNode)
+      newRange.setEndAfter(lastNode)
+      const sel = window.getSelection()
+      if (sel) {
+        sel.removeAllRanges()
+        sel.addRange(newRange)
+        savedSelectionRef.current = newRange.cloneRange()
+      }
+    }
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
   const filteredRecipients = recentRecipients.filter((r) => {
@@ -1101,13 +1485,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
             const file = e.target.files[0]
-            const reader = new FileReader()
-            reader.onload = () => {
-              if (reader.result) {
-                insertInlineImage(reader.result as string, file.name)
-              }
-            }
-            reader.readAsDataURL(file)
+            readInlineImageFile(file)
             e.target.value = ''
           }
         }}
@@ -1135,7 +1513,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setIsMinimized(!isMinimized)}
+            onClick={handleToggleMinimize}
             className="p-1 rounded hover:bg-input text-text-muted hover:text-text transition-colors"
             title={isMinimized ? t('composer.restore') : t('composer.minimize')}
           >
@@ -1327,18 +1705,26 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
               suppressContentEditableWarning
               onClick={handleEditorClick}
               onKeyDown={handleEditorKeyDown}
-              onBlur={removeGhostSuggestion}
+              onBlur={() => {
+                cancelScheduledBodySuggestion()
+                removeGhostSuggestion()
+              }}
               onInput={() => {
-                if (editorRef.current) {
-                  setBody(editorRef.current.innerHTML)
-                  updateBodySuggestion()
-                }
+                if (!editorRef.current) return
+                // UI-04: do not re-serialize the editor into React state or
+                // parse history on every keystroke; body is read on demand by
+                // getCurrentBody() and suggestions are debounced.
+                cancelScheduledBodySuggestion()
+                removeGhostSuggestion()
+                scheduleBodySuggestion()
               }}
               onKeyUp={saveSelection}
               onMouseUp={saveSelection}
               onPaste={handlePaste}
               onContextMenu={(e) => {
                 e.preventDefault()
+                removeGhostSuggestion()
+                cancelScheduledBodySuggestion()
                 saveSelection()
                 setBodyContextMenu({ visible: true, x: e.clientX, y: e.clientY })
               }}
@@ -1528,9 +1914,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
               shortcut: 'Ctrl+C',
               disabled: !(savedSelectionRef.current && !savedSelectionRef.current.collapsed),
               onClick: () => {
-                if (editorRef.current) editorRef.current.focus()
-                restoreSelection()
-                document.execCommand('copy')
+                void copySelectionFromMenu()
               }
             },
             {
@@ -1539,13 +1923,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
               shortcut: 'Ctrl+X',
               disabled: !(savedSelectionRef.current && !savedSelectionRef.current.collapsed),
               onClick: () => {
-                if (editorRef.current) editorRef.current.focus()
-                restoreSelection()
-                document.execCommand('cut')
-                if (editorRef.current) {
-                  setBody(editorRef.current.innerHTML)
-                  editorRef.current.dispatchEvent(new Event('input', { bubbles: true }))
-                }
+                void cutSelectionFromMenu()
               }
             },
             {
@@ -1566,23 +1944,12 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
               id: 'select-all',
               label: t('composer.menu.selectAll'),
               shortcut: 'Ctrl+A',
-              onClick: () => {
-                if (editorRef.current) {
-                  editorRef.current.focus()
-                  document.execCommand('selectAll')
-                }
-              }
+              onClick: selectAllEditorContent
             },
             {
               id: 'clear-formatting',
               label: t('composer.menu.clearFormatting'),
-              onClick: () => {
-                if (editorRef.current) {
-                  editorRef.current.focus()
-                  document.execCommand('removeFormat')
-                  setBody(editorRef.current.innerHTML)
-                }
-              }
+              onClick: removeFormattingFromSelection
             }
           ]}
           minWidth={220}
