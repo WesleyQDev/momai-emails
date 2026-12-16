@@ -11,7 +11,6 @@ import {
 } from '@heroicons/react/24/outline'
 import type { EmailAttachment } from '../services/types'
 import { useExtensionLocale } from '../services/i18n'
-import { renderPdfFirstPageToDataUrl } from '../services/pdf-preview'
 import { emailApi } from '../services/api'
 import {
   PdfFileIcon,
@@ -170,7 +169,7 @@ interface AttachmentBadgeProps {
   className?: string
 }
 
-export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
+export const AttachmentBadge = React.memo(function AttachmentBadge({
   attachment,
   variant = 'chip',
   messageId,
@@ -179,7 +178,7 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
   onOpen,
   onSave,
   className = ''
-}) => {
+}: AttachmentBadgeProps) {
   const [opening, setOpening] = useState(false)
   const [saving, setSaving] = useState(false)
   const [savedSuccess, setSavedSuccess] = useState(false)
@@ -234,8 +233,13 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
     }
 
     if (fileInfo.category === 'pdf' && attachment.base64Data) {
+      const pdfData = attachment.base64Data
       setRenderingThumb(true)
-      renderPdfFirstPageToDataUrl(attachment.base64Data)
+      // Load the PDF renderer (and pdfjs-dist) only when a PDF actually needs
+      // a local preview. The dynamic import keeps it out of the initial page
+      // bundle; the build emits it as a separate chunk served by the host.
+      import('../services/pdf-preview')
+        .then(({ renderPdfFirstPageToDataUrl }) => renderPdfFirstPageToDataUrl(pdfData))
         .then((dataUrl) => {
           if (isMounted && dataUrl) {
             setRealThumbnail(dataUrl)
@@ -540,4 +544,4 @@ export const AttachmentBadge: React.FC<AttachmentBadgeProps> = ({
       </div>
     </div>
   )
-}
+})

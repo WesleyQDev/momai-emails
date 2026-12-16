@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('momai:sdk', () => ({ default: {} }))
@@ -63,5 +65,17 @@ describe('fetchAttachmentPreviewCached', () => {
     await expect(fetchAttachmentPreviewCached(params)).resolves.toBeNull()
     await expect(fetchAttachmentPreviewCached(params)).resolves.toBe('data:retry')
     expect(mockPreview).toHaveBeenCalledTimes(2)
+  })
+
+  it('lazy-loads the PDF preview module instead of importing pdfjs into the page bundle (UI-27)', () => {
+    const source = readFileSync(
+      fileURLToPath(new URL('../src/components/AttachmentBadge.tsx', import.meta.url)),
+      'utf8'
+    )
+    expect(source).not.toMatch(
+      /import\s*\{\s*renderPdfFirstPageToDataUrl\s*\}\s*from\s*['"]\.\.\/services\/pdf-preview['"]/
+    )
+    expect(source).toContain("import('../services/pdf-preview')")
+    expect(source).toContain('React.memo(function AttachmentBadge')
   })
 })

@@ -141,3 +141,39 @@ describe('resolveSafeExternalHref (UI-14)', () => {
     expect(resolveSafeExternalHref('/relative/without-base')).toBeNull()
   })
 })
+
+describe('EmailHtmlViewer document listener cleanup (UI-15)', () => {
+  it('attaches click/contextmenu/mousedown once and removes the same listeners on cleanup', async () => {
+    const { attachEmailDocumentListeners } = await import('../src/components/EmailHtmlViewer')
+    const listeners = new Map<string, EventListener>()
+    const doc = {
+      addEventListener: vi.fn((type: string, listener: EventListener) => {
+        listeners.set(type, listener)
+      }),
+      removeEventListener: vi.fn((type: string, listener: EventListener) => {
+        if (listeners.get(type) === listener) listeners.delete(type)
+      })
+    }
+    const handlers = {
+      onClick: vi.fn(),
+      onContextMenu: vi.fn(),
+      onMouseDown: vi.fn()
+    }
+
+    const detach = attachEmailDocumentListeners(doc, handlers)
+
+    expect(doc.addEventListener).toHaveBeenCalledTimes(3)
+    expect(doc.addEventListener).toHaveBeenCalledWith('click', handlers.onClick, true)
+    expect(doc.addEventListener).toHaveBeenCalledWith('contextmenu', handlers.onContextMenu, true)
+    expect(doc.addEventListener).toHaveBeenCalledWith('mousedown', handlers.onMouseDown, true)
+    expect([...listeners.keys()].sort()).toEqual(['click', 'contextmenu', 'mousedown'])
+
+    detach()
+
+    expect(doc.removeEventListener).toHaveBeenCalledTimes(3)
+    expect(doc.removeEventListener).toHaveBeenCalledWith('click', handlers.onClick, true)
+    expect(doc.removeEventListener).toHaveBeenCalledWith('contextmenu', handlers.onContextMenu, true)
+    expect(doc.removeEventListener).toHaveBeenCalledWith('mousedown', handlers.onMouseDown, true)
+    expect(listeners.size).toBe(0)
+  })
+})

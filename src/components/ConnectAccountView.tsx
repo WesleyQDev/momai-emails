@@ -4,7 +4,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import {
   ArrowLeftIcon,
-  CheckCircleIcon,
   ExclamationCircleIcon,
   ArrowTopRightOnSquareIcon,
   EyeIcon,
@@ -264,7 +263,6 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
 
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState(false)
 
   // Autocomplete / autofill states
   const [savedProfiles, setSavedProfiles] = useState<AutofillProfile[]>([])
@@ -461,8 +459,6 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
           await emailApi.setNotificationPrefs({ notificationsEnabled: notifyOnNewEmails })
           saveEmailSettings({ ...loadEmailSettings(), notificationsEnabled: notifyOnNewEmails })
         } catch {}
-
-        setSuccess(true)
       }
     } catch (err: unknown) {
       const message =
@@ -564,13 +560,14 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
 
   // 2. STEP 2: Full-screen connection view (no nested card in card)
   const preset = getLocalizedProvider(selectedProvider, locale)
-  const providerNames: Record<ProviderId, string> = {
-    gmail: t('providers.gmail.name'),
-    outlook: t('providers.outlookFull'),
-    hotmail: t('providers.hotmail.name'),
-    yahoo: t('providers.yahoo.name'),
-    custom: t('providers.customFull')
-  }
+  const providerDisplayName =
+    selectedProvider === 'gmail'
+      ? t('providers.gmail.name')
+      : selectedProvider === 'outlook'
+        ? t('providers.outlookFull')
+        : selectedProvider === 'yahoo'
+          ? t('providers.yahoo.name')
+          : t('providers.customFull')
 
   // Filter autofill suggestions for email input
   const suggestions = savedProfiles.filter((p) => {
@@ -601,7 +598,7 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
 
           <div className="flex items-center gap-3">
             <span className="text-xs font-bold text-text uppercase tracking-wider">
-              {providerNames[selectedProvider]}
+              {providerDisplayName}
             </span>
             <div className="w-8 h-8 rounded-lg bg-card border border-border flex items-center justify-center p-1">
               {selectedProvider === 'gmail' && <GmailIcon className="w-6 h-6" />}
@@ -615,7 +612,7 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
         {/* Title */}
         <div>
           <h2 className="text-2xl font-bold text-text">
-            {t('connect.formTitle', { provider: providerNames[selectedProvider] })}
+            {t('connect.formTitle', { provider: providerDisplayName })}
           </h2>
           <p className="text-xs text-text-muted mt-1">
             {preset.description}
@@ -629,17 +626,6 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
             <div>
               <p className="font-semibold">{t('connect.errorTitle')}</p>
               <p className="text-text-muted mt-0.5">{error}</p>
-            </div>
-          </div>
-        )}
-
-        {/* Success Notification */}
-        {success && (
-          <div className="p-3.5 rounded-xl bg-input/60 border border-accent/40 text-xs text-text flex items-center gap-2.5">
-            <CheckCircleIcon className="w-4 h-4 text-accent shrink-0" />
-            <div>
-              <p className="font-semibold text-accent">{t('connect.successTitle')}</p>
-              <p className="text-text-muted mt-0.5">{t('connect.successSubtitle')}</p>
             </div>
           </div>
         )}
@@ -660,7 +646,7 @@ export const ConnectAccountView: React.FC<ConnectAccountViewProps> = ({
               placeholder={t(
                 selectedProvider === 'gmail'
                   ? 'connect.emailPlaceholder.gmail'
-                  : selectedProvider === 'outlook' || selectedProvider === 'hotmail'
+                  : selectedProvider === 'outlook'
                     ? 'connect.emailPlaceholder.outlook'
                     : selectedProvider === 'yahoo'
                       ? 'connect.emailPlaceholder.yahoo'

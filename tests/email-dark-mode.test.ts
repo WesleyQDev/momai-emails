@@ -85,4 +85,27 @@ describe('email dark-mode inversion', () => {
     expect(plainCell.setAttribute).not.toHaveBeenCalled()
     expect(nestedCell.setAttribute).not.toHaveBeenCalled()
   })
+
+  it('prefilters background candidates before computing styles (UI-15)', async () => {
+    const { tagImageBackgrounds, IMAGE_BACKGROUND_CANDIDATE_SELECTOR } = await import(
+      '../src/components/EmailHtmlViewer'
+    )
+
+    expect(IMAGE_BACKGROUND_CANDIDATE_SELECTOR).not.toBe('*')
+    expect(IMAGE_BACKGROUND_CANDIDATE_SELECTOR).toContain('[style*="background"]')
+    expect(IMAGE_BACKGROUND_CANDIDATE_SELECTOR).toContain('[background]')
+    expect(IMAGE_BACKGROUND_CANDIDATE_SELECTOR).toContain('td')
+
+    const getComputedStyle = vi.fn()
+    const querySelectorAll = vi.fn(() => [])
+    const tagged = tagImageBackgrounds({
+      querySelectorAll,
+      defaultView: { getComputedStyle }
+    } as unknown as Document)
+
+    expect(tagged).toBe(0)
+    expect(querySelectorAll).toHaveBeenCalledTimes(1)
+    expect(querySelectorAll).toHaveBeenCalledWith(IMAGE_BACKGROUND_CANDIDATE_SELECTOR)
+    expect(getComputedStyle).not.toHaveBeenCalled()
+  })
 })

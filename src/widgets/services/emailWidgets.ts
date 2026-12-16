@@ -6,7 +6,6 @@ export interface WidgetEmail {
   from: string
   subject: string
   snippet: string
-  date: string
 }
 
 /** The list tool returns `from` as { name, address }; a raw String() would
@@ -50,8 +49,7 @@ export async function fetchUnreadWidgetEmails(
       id: String(item.id ?? item.messageId ?? `${index}`),
       from: formatWidgetSender(item.from, senderFallback),
       subject: String(item.subject ?? subjectFallback),
-      snippet: String(item.snippet ?? (item as { preview?: unknown }).preview ?? ''),
-      date: String(item.date ?? '')
+      snippet: String(item.snippet ?? (item as { preview?: unknown }).preview ?? '')
     }))
   }
 }

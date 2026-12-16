@@ -280,7 +280,7 @@ const BODY_SEED_KEYS = [
   'composer.seed.anyQuestions'
 ] as const
 
-export const EmailComposer: React.FC<EmailComposerProps> = ({
+const EmailComposerPanel: React.FC<EmailComposerProps> = ({
   isOpen,
   accounts,
   activeAccountId,
@@ -500,8 +500,9 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
     }
   }, [isMinimized, isOpen])
 
-  // Close autofill & context menu on outside click
+  // Close autofill & context menu on outside click. Only attached while open.
   useEffect(() => {
+    if (!isOpen) return
     const handleClickOutside = (e: MouseEvent) => {
       if (
         toAutofillRef.current &&
@@ -516,7 +517,7 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
     }
     document.addEventListener('click', handleClickOutside)
     return () => document.removeEventListener('click', handleClickOutside)
-  }, [])
+  }, [isOpen])
 
   // Selection helpers
   const saveSelection = () => {
@@ -1129,12 +1130,6 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
   }
 
   const removeAttachment = (id: string) => {
-    const target = attachmentsRef.current.find((a) => a.id === id)
-    if (target?.previewUrl && target.previewUrl.startsWith('blob:')) {
-      try {
-        URL.revokeObjectURL(target.previewUrl)
-      } catch {}
-    }
     const next = attachmentsRef.current.filter((a) => a.id !== id)
     attachmentsRef.current = next
     setAttachments(next)
@@ -2057,6 +2052,13 @@ export const EmailComposer: React.FC<EmailComposerProps> = ({
       )}
     </div>
   )
+}
+
+export const EmailComposer: React.FC<EmailComposerProps> = (props) => {
+  // Closed composer is not mounted at all: no hooks, effects, document
+  // listeners, history stores or locale subscription while hidden.
+  if (!props.isOpen) return null
+  return <EmailComposerPanel {...props} />
 }
 
 export default EmailComposer
