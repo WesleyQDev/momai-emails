@@ -1,12 +1,14 @@
 # MomAI Correos
 
+[English](README.md) · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md) · [Français](README.fr.md) · [Italiano](README.it.md) · [Deutsch](README.de.md)
+
 Lee, envía y organiza tus correos desde MomAI, por voz o texto. La extensión funciona con Gmail, Outlook, Yahoo, iCloud y servidores IMAP personalizados.
 
 ## Qué puedes hacer
 
 - Conectar varias cuentas y cambiar entre ellas.
 - Recibir avisos de mensajes nuevos en el escritorio y en el menú lateral.
-- Ver los correos separados en Principal, Promociones, Actualizaciones y Social cuando el proveedor lo permita.
+- Ver los correos separados en Principal, Promociones, Actualizaciones y Social cuando el proveedor lo permita (los mensajes de Foros se agrupan en Actualizaciones).
 - Pedir a MomAI que lea un mensaje o resuma una conversación larga.
 - Responder sin abrir el navegador.
 - Guardar las credenciales en tu computador, protegidas por el cofre del sistema.
@@ -28,6 +30,7 @@ Lee, envía y organiza tus correos desde MomAI, por voz o texto. La extensión f
 
 ## Permisos
 
-- **Red:** para recibir y enviar mensajes.
+- **Red:** para recibir y enviar mensajes, incluida la consulta de servicios de avatar por dirección de correo.
 - **Archivos (lectura y escritura):** para abrir y guardar adjuntos.
-- **Sistema:** para abrir adjuntos en la aplicación predeterminada del computador.
+- **Shell:** para ejecutar comandos del sistema y abrir adjuntos en la aplicación predeterminada del computador.
+- **Búsqueda de avatar:** para encontrar la foto de una cuenta o contacto por dirección de correo, la extensión puede consultar Gravatar, Libravatar y GitHub con esa dirección.

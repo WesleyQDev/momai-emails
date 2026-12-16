@@ -1,12 +1,14 @@
 # MomAI E-Mails
 
+[English](README.md) · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md) · [Français](README.fr.md) · [Italiano](README.it.md) · [Deutsch](README.de.md)
+
 Lesen, senden und organisieren Sie Ihre E-Mails über MomAI, per Sprache oder Text. Die Erweiterung funktioniert mit Gmail, Outlook, Yahoo, iCloud und eigenen IMAP-Servern.
 
 ## Was Sie damit machen können
 
 - Mehrere Konten verbinden und zwischen ihnen wechseln.
 - Hinweise auf neue Nachrichten auf dem Desktop und in der Seitenleiste erhalten.
-- E-Mails getrennt nach Hauptposteingang, Werbung, Updates und Soziales sehen, wenn Ihr Anbieter das unterstützt.
+- E-Mails getrennt nach Hauptposteingang, Werbung, Updates und Soziales sehen, wenn Ihr Anbieter das unterstützt (Nachrichten aus Foren werden unter Updates gruppiert).
 - MomAI eine Nachricht vorlesen oder einen langen Verlauf zusammenfassen lassen.
 - Antworten, ohne den Browser zu öffnen.
 - Ihre Zugangsdaten auf Ihrem Computer behalten, geschützt durch den Systemtresor.
@@ -28,6 +30,7 @@ Lesen, senden und organisieren Sie Ihre E-Mails über MomAI, per Sprache oder Te
 
 ## Berechtigungen
 
-- **Netzwerk:** zum Abrufen und Senden von Nachrichten.
+- **Netzwerk:** zum Abrufen und Senden von Nachrichten, einschließlich der Abfrage von Avatar-Diensten per E-Mail-Adresse.
 - **Dateien (Lesen und Schreiben):** zum Öffnen und Speichern von Anhängen.
-- **System:** zum Öffnen von Anhängen in der Standard-App Ihres Computers.
+- **Shell:** um Systembefehle auszuführen und Anhänge in der Standard-App Ihres Computers zu öffnen.
+- **Avatar-Suche:** Um ein Konto- oder Kontaktfoto per E-Mail-Adresse zu finden, kann die Erweiterung Gravatar, Libravatar und GitHub mit dieser Adresse abfragen.
