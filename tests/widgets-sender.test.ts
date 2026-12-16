@@ -36,4 +36,15 @@ describe('fetchUnreadWidgetEmails', () => {
     expect(result.rows[0].from).toBe('Sender 1')
     expect(emailApi.listEmails).toHaveBeenCalledWith('INBOX', 'acc_1', 3, true, 0, false)
   })
+
+  it('surfaces { ok: false } backend responses as errors instead of an empty inbox', async () => {
+    ;(emailApi.listEmails as any).mockResolvedValue({ ok: false, error: 'Nenhuma conta de e-mail encontrada.' })
+
+    await expect(fetchUnreadWidgetEmails('acc_1', 'INBOX', 5)).rejects.toThrow(
+      'Nenhuma conta de e-mail encontrada.'
+    )
+
+    ;(emailApi.listEmails as any).mockResolvedValue({ ok: false })
+    await expect(fetchUnreadWidgetEmails('acc_1', 'INBOX', 5)).rejects.toThrow()
+  })
 })

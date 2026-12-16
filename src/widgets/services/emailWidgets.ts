@@ -29,8 +29,11 @@ export async function fetchUnreadWidgetEmails(
   limit = 5
 ): Promise<{ rows: WidgetEmail[]; total: number }> {
   // The widget shows no category tabs: skip Gmail category lookups entirely.
-  const res = await emailApi.listEmails(folder, accountId, limit, true, 0, false)
-  const messages: any[] = (res as any)?.messages ?? []
+  const res = (await emailApi.listEmails(folder, accountId, limit, true, 0, false)) as any
+  if (res && res.ok === false) {
+    throw new Error(typeof res.error === 'string' && res.error.trim() ? res.error : '')
+  }
+  const messages: any[] = res?.messages ?? []
   const safeLimit = Math.max(1, Math.floor(limit) || 5)
   return {
     total: Number((res as any)?.total ?? messages.length),

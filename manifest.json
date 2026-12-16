@@ -24,7 +24,35 @@
         "smtp",
         "caixa de entrada",
         "produtividade"
-      ]
+      ],
+      "widgets": {
+        "unread": {
+          "name": "E-mails — Não lidos",
+          "description": "Não lidos com remetente e assunto",
+          "galleryPreview": [
+            {
+              "type": "metric",
+              "label": "E-mails não lidos",
+              "value": "5"
+            },
+            {
+              "type": "list",
+              "items": [
+                {
+                  "title": "Ana Ribeiro",
+                  "subtitle": "Relatório semanal",
+                  "trailing": "09:18"
+                },
+                {
+                  "title": "Equipe MomAI",
+                  "subtitle": "Novidades do projeto",
+                  "trailing": "08:52"
+                }
+              ]
+            }
+          ]
+        }
+      }
     },
     "en-US": {
       "name": "MomAI Emails",
@@ -37,6 +65,34 @@
         "inbox",
         "productivity"
       ],
+      "widgets": {
+        "unread": {
+          "name": "Emails — Unread",
+          "description": "Unread messages with sender and subject",
+          "galleryPreview": [
+            {
+              "type": "metric",
+              "label": "Unread emails",
+              "value": "5"
+            },
+            {
+              "type": "list",
+              "items": [
+                {
+                  "title": "Ana Ribeiro",
+                  "subtitle": "Weekly report",
+                  "trailing": "09:18"
+                },
+                {
+                  "title": "MomAI Team",
+                  "subtitle": "Project news",
+                  "trailing": "08:52"
+                }
+              ]
+            }
+          ]
+        }
+      },
       "eventTypes": {
         "new_email": {
           "label": "New Email Received",
@@ -109,7 +165,35 @@
         "smtp",
         "bandeja de entrada",
         "productividad"
-      ]
+      ],
+      "widgets": {
+        "unread": {
+          "name": "Correos — No leídos",
+          "description": "No leídos con remitente y asunto",
+          "galleryPreview": [
+            {
+              "type": "metric",
+              "label": "Correos no leídos",
+              "value": "5"
+            },
+            {
+              "type": "list",
+              "items": [
+                {
+                  "title": "Ana Ribeiro",
+                  "subtitle": "Informe semanal",
+                  "trailing": "09:18"
+                },
+                {
+                  "title": "Equipo MomAI",
+                  "subtitle": "Novedades del proyecto",
+                  "trailing": "08:52"
+                }
+              ]
+            }
+          ]
+        }
+      }
     },
     "de": {
       "name": "MomAI E-Mails",
@@ -122,7 +206,35 @@
         "smtp",
         "posteingang",
         "produktivität"
-      ]
+      ],
+      "widgets": {
+        "unread": {
+          "name": "E-Mails — Ungelesen",
+          "description": "Ungelesene E-Mails mit Absender und Betreff",
+          "galleryPreview": [
+            {
+              "type": "metric",
+              "label": "Ungelesene E-Mails",
+              "value": "5"
+            },
+            {
+              "type": "list",
+              "items": [
+                {
+                  "title": "Ana Ribeiro",
+                  "subtitle": "Wochenbericht",
+                  "trailing": "09:18"
+                },
+                {
+                  "title": "MomAI-Team",
+                  "subtitle": "Projektneuigkeiten",
+                  "trailing": "08:52"
+                }
+              ]
+            }
+          ]
+        }
+      }
     },
     "fr": {
       "name": "MomAI E-mails",
@@ -135,7 +247,35 @@
         "smtp",
         "boîte de réception",
         "productivité"
-      ]
+      ],
+      "widgets": {
+        "unread": {
+          "name": "E-mails — Non lus",
+          "description": "Non lus avec expéditeur et objet",
+          "galleryPreview": [
+            {
+              "type": "metric",
+              "label": "E-mails non lus",
+              "value": "5"
+            },
+            {
+              "type": "list",
+              "items": [
+                {
+                  "title": "Ana Ribeiro",
+                  "subtitle": "Rapport hebdomadaire",
+                  "trailing": "09:18"
+                },
+                {
+                  "title": "Équipe MomAI",
+                  "subtitle": "Actualités du projet",
+                  "trailing": "08:52"
+                }
+              ]
+            }
+          ]
+        }
+      }
     },
     "it": {
       "name": "MomAI E-mail",
@@ -148,7 +288,35 @@
         "smtp",
         "posta in arrivo",
         "produttività"
-      ]
+      ],
+      "widgets": {
+        "unread": {
+          "name": "E-mail — Non letti",
+          "description": "Non letti con mittente e oggetto",
+          "galleryPreview": [
+            {
+              "type": "metric",
+              "label": "E-mail non letti",
+              "value": "5"
+            },
+            {
+              "type": "list",
+              "items": [
+                {
+                  "title": "Ana Ribeiro",
+                  "subtitle": "Rapporto settimanale",
+                  "trailing": "09:18"
+                },
+                {
+                  "title": "Team MomAI",
+                  "subtitle": "Novità del progetto",
+                  "trailing": "08:52"
+                }
+              ]
+            }
+          ]
+        }
+      }
     }
   },
   "author": "WesleyQDev",
