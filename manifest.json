@@ -1292,7 +1292,7 @@
   ],
   "sdkVersion": 1,
   "momai_compat": ">=1.18.0",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "ui": {
     "page": "dist/page.js",
     "pageType": "momai-emails-page",
@@ -1568,7 +1568,7 @@
     },
     {
       "name": "open_attachment",
-      "permission": "allow",
+      "permission": "ask",
       "label": "Abrir Anexo",
       "description": "Baixa e abre um documento anexado ao e-mail (PDF, Word, Excel, etc.) utilizando a ferramenta/aplicativo padrão do computador.",
       "parameters": {
@@ -1705,7 +1705,7 @@
     },
     {
       "name": "send_email",
-      "permission": "allow",
+      "permission": "ask",
       "label": "Enviar E-mail",
       "description": "Envia um novo e-mail através do servidor SMTP configurado.",
       "parameters": {
@@ -1894,7 +1894,7 @@
     },
     {
       "name": "reply_email",
-      "permission": "allow",
+      "permission": "ask",
       "label": "Responder E-mail",
       "description": "Envia uma resposta a um e-mail existente, preservando as referências e histórico de conversa.",
       "parameters": {
@@ -1940,7 +1940,7 @@
     },
     {
       "name": "forward_email",
-      "permission": "allow",
+      "permission": "ask",
       "label": "Encaminhar E-mail",
       "description": "Encaminha uma mensagem existente para um novo destinatário.",
       "parameters": {
@@ -2044,7 +2044,7 @@
     },
     {
       "name": "delete_email",
-      "permission": "allow",
+      "permission": "ask",
       "label": "Excluir E-mail",
       "description": "Move o e-mail para a lixeira ou aplica flag de exclusão no servidor IMAP.",
       "parameters": {
@@ -2113,7 +2113,7 @@
     },
     {
       "name": "add_account",
-      "permission": "allow",
+      "permission": "ask",
       "label": "Adicionar conta",
       "description": "Cadastra uma nova conta SMTP/IMAP ou atualiza uma conta existente quando id é informado.",
       "parameters": {
@@ -2206,7 +2206,7 @@
     },
     {
       "name": "remove_account",
-      "permission": "allow",
+      "permission": "ask",
       "label": "Remover conta",
       "description": "Remove uma conta de e-mail cadastrada.",
       "parameters": {
