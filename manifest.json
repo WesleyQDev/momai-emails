@@ -1293,7 +1293,7 @@
   ],
   "sdkVersion": 1,
   "momai_compat": ">=1.18.0",
-  "version": "1.10.2",
+  "version": "1.10.3",
   "ui": {
     "page": "dist/page.js",
     "pageType": "momai-emails-page",
